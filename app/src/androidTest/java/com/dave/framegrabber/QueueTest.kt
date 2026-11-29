@@ -63,9 +63,16 @@ class QueueTest {
             q.finish()
             val dir = Projects.dir(ctx, a.id)
             val post = inst.startActivitySync(PostActivity.queueIntent(ctx, a.frames.map { File(dir, it.file).path }, a.frames.map { it.timeUs },
-                a.name, "", null, 1, 2).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                a.name, "", null, 2, 3, intArrayOf(2, 1, 0), false,
+                PostActivity.Companion.Prefill("Studio A", listOf("Model One"), emptyList(), listOf(File(dir, a.frames[2].file).path), true)
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             Thread.sleep(2500); shot("queue_post")
             post.finish()
+            // ✏ in the feed: only the caption
+            val edit = inst.startActivitySync(PostActivity.editIntent(ctx, 1L, 2L,
+                "Studio B - Anna & Bella\n${com.dave.framegrabber.telegram.PostCaption.SEPARATOR}\n#tag_one #two").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            Thread.sleep(2000); shot("post_edit")
+            edit.finish()
         } finally {
             Projects.delete(ctx, a.id); Projects.delete(ctx, b.id)
         }
