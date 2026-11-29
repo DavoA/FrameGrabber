@@ -86,11 +86,62 @@ class PostActivity : Activity() {
         const val RES_VIDEO = "resVideo"
         const val RES_TITLE = "resTitle"
 
-        /** Queue step: all frames of the video are offered, you tap 6 of them. */
+        private const val EXTRA_QUEUE_STEPS = "queueSteps"
+        private const val EXTRA_QUEUE_LAST = "queueLast"
+        private const val EXTRA_PRE_STUDIO = "preStudio"
+        private const val EXTRA_PRE_MODELS = "preModels"
+        private const val EXTRA_PRE_TAGS = "preTags"
+        private const val EXTRA_PRE_PICKED = "prePicked"
+        private const val EXTRA_PRE_VIDEO = "preVideo"
+        private const val EXTRA_EDIT_CHAT = "editChat"
+        private const val EXTRA_EDIT_MSG = "editMsg"
+        private const val EXTRA_EDIT_CAPTION = "editCaption"
+        const val RES_STUDIO = "resStudio"
+        const val RES_MODELS = "resModels"
+        const val RES_TAGS = "resTags"
+        const val RES_VALID = "resValid"
+        const val RES_JUMP = "resJump"
+        const val RES_HASHES = "resHashes"
+        /** Queue step: «go to post N» (the state of this one comes along). */
+        const val RESULT_JUMP = RESULT_FIRST_USER + 1
+        /** Queue step: back pressed (the state comes along). */
+        const val RESULT_BACK = RESULT_FIRST_USER
+
+        /** What a queue step was filled with — to open it again as it was. */
+        class Prefill(val studio: String, val models: List<String>, val tags: List<String>, val picked: List<String>, val video: Boolean)
+
+        /**
+         * Queue step: all frames of the video are offered, you tap 6 of them. [steps] = for every
+         * post of the queue: 0 not opened yet, 1 started, 2 ready — for the «Посты: 1 2 3» row.
+         */
         fun queueIntent(ctx: Context, allFiles: List<String>, allTimes: List<Long>, video: String, videoKey: String,
-                        videoUri: Uri?, pos: Int, total: Int) =
+                        videoUri: Uri?, pos: Int, total: Int, steps: IntArray, last: Boolean, pre: Prefill?) =
             intent(ctx, allFiles, allTimes, video, videoKey, videoUri)
                 .putExtra(EXTRA_QUEUE_POS, pos).putExtra(EXTRA_QUEUE_TOTAL, total)
+                .putExtra(EXTRA_QUEUE_STEPS, steps).putExtra(EXTRA_QUEUE_LAST, last)
+                .also { i ->
+                    if (pre != null) i.putExtra(EXTRA_PRE_STUDIO, pre.studio)
+                        .putStringArrayListExtra(EXTRA_PRE_MODELS, ArrayList(pre.models))
+                        .putStringArrayListExtra(EXTRA_PRE_TAGS, ArrayList(pre.tags))
+                        .putStringArrayListExtra(EXTRA_PRE_PICKED, ArrayList(pre.picked))
+                        .putExtra(EXTRA_PRE_VIDEO, pre.video)
+                }
+
+        /** A post already in the channel: only its caption (studio, models, tags) is changed. */
+        fun editIntent(ctx: Context, chatId: Long, messageId: Long, caption: String) =
+            Intent(ctx, PostActivity::class.java)
+                .putExtra(EXTRA_EDIT_CHAT, chatId).putExtra(EXTRA_EDIT_MSG, messageId).putExtra(EXTRA_EDIT_CAPTION, caption)
+
+        /** «Studio - A & B / ——— / #t1 #t2» back into its parts. */
+        fun parseCaption(text: String): Triple<String, List<String>, List<String>> {
+            val lines = text.lines()
+            val head = lines.firstOrNull()?.trim().orEmpty()
+            val dash = head.indexOf(" - ")
+            val studio = if (dash >= 0) head.substring(0, dash).trim() else head
+            val models = if (dash >= 0) head.substring(dash + 3).split(" & ", "&").map { it.trim() }.filter { it.isNotEmpty() } else emptyList()
+            val tags = Regex("""#([\p{L}\p{N}_]+)""").findAll(lines.drop(1).joinToString("\n")).map { it.groupValues[1] }.distinct().toList()
+            return Triple(studio, models, tags)
+        }
 
         /** Hashtag colour in Telegram's dark theme (preview). */
         private const val TG_LINK = 0xFF6AB3F3.toInt()
@@ -122,6 +173,9 @@ class PostActivity : Activity() {
     private var posting = false
     /** A step of «Очередь постов» (see [queueIntent]). */
     private var queueMode = false
+    /** Fixing the caption of a post already in the channel (see [editIntent]). */
+    private var editMode = false
+    private var videoCard: View? = null
     /** Queue step: every frame of the video; [files] are the picked ones, in tap order. */
     private val allFiles = mutableListOf<File>()
     private val allTimes = mutableListOf<Long>()
@@ -187,8 +241,27 @@ class PostActivity : Activity() {
         findViewById<View>(R.id.btnEditTags).setOnClickListener { startActivity(Intent(this, TagsActivity::class.java)) }
         btnPublish.setOnClickListener { publish() }
 
-        // the draft from last time (if it wasn't published); a queue post starts empty
-        if (!queueMode) {
+        editMode = intent.hasExtra(EXTRA_EDIT_MSG)
+        if (editMode) {
+            val (st, ms, tg) = parseCaption(intent.getStringExtra(EXTRA_EDIT_CAPTION).orEmpty())
+            editStudio.setText(st); models += ms
+            val lib = com.dave.framegrabber.telegram.TagLibrary(this)
+            tags.selected += tg.filter { lib.contains(it) }
+            val unknown = tg.filterNot { lib.contains(it) }
+            if (unknown.isNotEmpty()) toast("Нет в библиотеке тегов — уберутся: " + unknown.joinToString(" ") { "#$it" })
+        } else if (queueMode) {
+            // a queue post starts empty, or as it was left
+            intent.getStringExtra(EXTRA_PRE_STUDIO)?.let { editStudio.setText(it) }
+            intent.getStringArrayListExtra(EXTRA_PRE_MODELS)?.let { models += it }
+            val lib = com.dave.framegrabber.telegram.TagLibrary(this)
+            intent.getStringArrayListExtra(EXTRA_PRE_TAGS)?.let { l -> tags.selected += l.filter { lib.contains(it) } }
+            intent.getStringArrayListExtra(EXTRA_PRE_PICKED)?.forEach { path ->
+                val i = allFiles.indexOfFirst { it.path == path }
+                if (i >= 0 && files.size < PostCaption.PHOTOS) { files += allFiles[i]; times += allTimes[i] }
+            }
+        }
+        // the draft from last time (if it wasn't published)
+        if (!queueMode && !editMode) {
             editStudio.setText(store.draftStudio)
             models += store.draftModels
             val lib = com.dave.framegrabber.telegram.TagLibrary(this)
@@ -211,8 +284,49 @@ class PostActivity : Activity() {
         tags.render()
         updateSetup()
         updatePreview()
-        buildVideoCard()
+        if (!editMode) buildVideoCard() else com.dave.framegrabber.tgclient.Tg.start(this)
         if (queueMode) setupQueueStep()
+        if (editMode) setupEdit()
+    }
+
+    // ================================================================ fixing a caption in the channel
+
+    private fun setupEdit() {
+        ((txtChannel.parent as? android.view.ViewGroup)?.getChildAt(0) as? TextView)?.text = "Исправить подпись"
+        txtChannel.text = "Пост останется на месте, поменяется только текст"
+        cardSetup.visibility = View.GONE
+        (photoGrid.parent as? View)?.visibility = View.GONE
+        previewGrid.visibility = View.GONE
+        findViewById<View>(R.id.btnSetup).visibility = View.GONE
+        btnPublish.text = "Сохранить подпись"
+    }
+
+    private fun saveEdit() {
+        val studio = editStudio.text.toString().trim()
+        if (editModel.text.isNotBlank()) addModel()
+        val problems = buildList {
+            if (studio.isEmpty()) add("не указана студия")
+            if (models.isEmpty()) add("не указана модель")
+            if (PostCaption.length(caption()) > PostCaption.MAX) add("подпись длиннее ${PostCaption.MAX} символов")
+        }
+        if (problems.isNotEmpty()) { toast("Не хватает: " + problems.joinToString(", ")); btnPublish.wiggle(); return }
+        val text = caption()
+        val chat = intent.getLongExtra(EXTRA_EDIT_CHAT, 0); val msg = intent.getLongExtra(EXTRA_EDIT_MSG, 0)
+        posting = true; btnPublish.isEnabled = false; btnPublish.text = "Сохраняю…"
+        io.execute {
+            val r = com.dave.framegrabber.tgclient.Tg.call(org.drinkless.tdlib.TdApi.EditMessageCaption(chat, msg, null,
+                org.drinkless.tdlib.TdApi.FormattedText(text, emptyArray()), false))
+            ui.post {
+                posting = false; btnPublish.isEnabled = true; btnPublish.text = "Сохранить подпись"
+                if (r is org.drinkless.tdlib.TdApi.Message) {
+                    posted = true
+                    store.rememberUsed(studio, models)
+                    com.dave.framegrabber.telegram.TagLibrary(this).countUse(tags.selected)
+                    toast("Подпись исправлена ✓")
+                    setResult(RESULT_OK); finish()
+                } else toast("Не получилось: " + (com.dave.framegrabber.tgclient.Tg.errorOf(r) ?: "ошибка Telegram"))
+            }
+        }
     }
 
     // ================================================================ «Очередь постов» step
@@ -226,10 +340,62 @@ class PostActivity : Activity() {
         photoGrid.rowCount = GridLayout.UNDEFINED
         // the queue goes through the Telegram login, the bot setup isn't needed
         cardSetup.visibility = View.GONE
-        btnPublish.text = if (pos >= total) "Начать заливку" else "Далее →"
+        btnPublish.text = if (intent.getBooleanExtra(EXTRA_QUEUE_LAST, pos >= total)) "Начать заливку" else "Далее →"
+        if (videoUri != null) swVideo.isChecked = intent.getBooleanExtra(EXTRA_PRE_VIDEO, true)
+        buildStepsRow(pos, total)
         // a queue goes right away: no time choice
         (txtWhen.parent as? View)?.visibility = View.GONE
-        if (videoUri != null && !swVideo.isChecked) swVideo.isChecked = true
+    }
+
+    /** «Посты: ① ② ③»: any post of the queue can be opened again from here. */
+    private fun buildStepsRow(pos: Int, total: Int) {
+        if (total < 2) return
+        val steps = intent.getIntArrayExtra(EXTRA_QUEUE_STEPS) ?: IntArray(total)
+        val box = (findViewById<android.widget.ScrollView>(R.id.scroll).getChildAt(0) as android.view.ViewGroup)
+        val row = android.widget.LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row.addView(TextView(this).apply { text = "Посты:"; textSize = 13f; setTextColor(tc(R.color.textDim)); setPadding(0, 0, (8 * d).toInt(), 0) })
+        for (k in 1..total) {
+            val st = steps.getOrElse(k - 1) { 0 }
+            row.addView(TextView(this).apply {
+                text = if (st == 2 && k != pos) "$k ✓" else k.toString()
+                textSize = 14f; gravity = Gravity.CENTER
+                typeface = if (k == pos) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+                setTextColor(if (k == pos) Color.WHITE else tc(if (st == 2) R.color.accent else R.color.text))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 18 * d
+                    if (k == pos) setColor(tc(R.color.accent)) else setStroke((1 * d).toInt(), tc(if (st == 2) R.color.accent else R.color.stroke))
+                }
+                setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
+                contentDescription = "Пост $k"
+                if (k != pos) setOnClickListener { leaveStep(RESULT_JUMP, k - 1) }
+            }, android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginEnd = (6 * d).toInt() })
+        }
+        val hs = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+        box.addView(hs, 0, android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (6 * d).toInt() })
+        hs.post { row.getChildAt(pos)?.let { hs.smoothScrollTo(maxOf(0, it.left - (60 * d).toInt()), 0) } }
+    }
+
+    /** What is on this queue page now (also when unfinished). */
+    private fun stepState(): Intent {
+        val studio = editStudio.text.toString().trim()
+        val text = caption()
+        val valid = files.size == PostCaption.PHOTOS && studio.isNotEmpty() && models.isNotEmpty() && PostCaption.length(text) <= PostCaption.MAX
+        return Intent()
+            .putExtra(RES_STUDIO, studio)
+            .putStringArrayListExtra(RES_MODELS, ArrayList(models))
+            .putStringArrayListExtra(RES_TAGS, ArrayList(tags.ordered()))
+            .putStringArrayListExtra(RES_FILES, ArrayList(files.map { it.path }))
+            .putExtra(RES_HASHES, files.mapNotNull { hashes[it.path] }.toLongArray())
+            .putExtra(RES_VIDEO, swVideo.isChecked && videoUri != null)
+            .putExtra(RES_TEXT, text)
+            .putExtra(RES_VALID, valid)
+            .putExtra(RES_TITLE, (studio + " - " + models.joinToString(" & ")).trim(' ', '-'))
+    }
+
+    private fun leaveStep(code: Int, jump: Int = -1) {
+        posted = true
+        setResult(code, stepState().putExtra(RES_JUMP, jump))
+        finish()
     }
 
     /** All frames, numbered in the order they were tapped. */
@@ -293,22 +459,10 @@ class PostActivity : Activity() {
     }
 
     /** «Далее»: what was composed goes back to the queue screen. */
-    private fun queueDone(text: String, studio: String) {
-        posted = true
+    private fun queueDone(@Suppress("UNUSED_PARAMETER") text: String, studio: String) {
         store.rememberUsed(studio, models)
-        runCatching {
-            log.add(PostLog.Post(
-                System.currentTimeMillis(), store.chat, 0, null, studio, models.toList(), tags.ordered(),
-                intent.getStringExtra(EXTRA_VIDEO) ?: "", videoKey, files.mapNotNull { hashes[it.path] },
-            ))
-        }
-        com.dave.framegrabber.telegram.TagLibrary(this).countUse(tags.selected)
-        setResult(RESULT_OK, Intent()
-            .putStringArrayListExtra(RES_FILES, ArrayList(files.map { it.path }))
-            .putExtra(RES_TEXT, text)
-            .putExtra(RES_VIDEO, swVideo.isChecked && videoUri != null)
-            .putExtra(RES_TITLE, (studio + " - " + models.joinToString(" & ")).trim(' ', '-')))
-        finish()
+        // logged (for «это уже было») by the queue once, when it starts — a post can be fixed many times
+        leaveStep(RESULT_OK)
     }
 
     // ================================================================ video after the photos · when
@@ -366,9 +520,14 @@ class PostActivity : Activity() {
         card.addView(row)
         txtAccount = TextView(this).apply { textSize = 12f; setTextColor(tc(R.color.warn)); setPadding(0, (8 * d).toInt(), 0, 0) }
         card.addView(txtAccount)
-        val parent = btnPublish.parent as android.view.ViewGroup
-        parent.addView(card, parent.indexOfChild(btnPublish))
-        (card.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.topMargin = (12 * d).toInt()
+        // at the very end of the page: scroll down to it when needed
+        val box = findViewById<android.widget.ScrollView>(R.id.scroll).getChildAt(0) as android.view.ViewGroup
+        val like = cardDup.layoutParams as? android.view.ViewGroup.MarginLayoutParams
+        box.addView(card, android.widget.LinearLayout.LayoutParams(-1, -2).apply {
+            if (like != null) setMargins(like.leftMargin, like.topMargin, like.rightMargin, like.bottomMargin)
+            else topMargin = (12 * d).toInt()
+        })
+        videoCard = card
         updateVideoInfo()
         updateWhen()
     }
@@ -454,13 +613,14 @@ class PostActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        if (!posted && !queueMode) saveDraft()
+        if (!posted && !queueMode && !editMode) saveDraft()
     }
 
     override fun onDestroy() { io.shutdownNow(); super.onDestroy() }
 
     override fun onBackPressed() {
         if (posting) { toast("Подожди, идёт публикация…"); return }
+        if (queueMode) { leaveStep(RESULT_BACK); return }
         @Suppress("DEPRECATION") super.onBackPressed()
     }
 
@@ -659,6 +819,7 @@ class PostActivity : Activity() {
 
     private fun publish() {
         if (posting) return
+        if (editMode) { saveEdit(); return }
         if (!queueMode && !store.configured) { setup(); return }
         val studio = editStudio.text.toString().trim()
         if (editModel.text.isNotBlank()) addModel()   // typed but not added yet

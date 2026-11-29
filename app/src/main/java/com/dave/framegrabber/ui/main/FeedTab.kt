@@ -173,6 +173,11 @@ class FeedTab(private val s: MainScreen) {
         Tg.messageListeners += { m -> onNewMessage(m) }
         // a post deleted in Telegram disappears here too
         Tg.deleteListeners += { chat, ids -> onDeleted(chat, ids) }
+        // a caption fixed (here with ✏, or anywhere): the post shows the new text
+        Tg.rawListeners += { u ->
+            if (u is TdApi.UpdateMessageContent && u.chatId == chatId && chatId != 0L)
+                s.ui.post { onContentChanged(u.messageId, u.newContent) }
+        }
         TgDownloads.listeners += { if (visible) { s.ui.removeCallbacks(refreshRows); s.ui.postDelayed(refreshRows, 250) } }
         // a post being published from the app: its progress at the bottom of the feed
         com.dave.framegrabber.tgclient.TgPublish.listeners += { showUpload() }
@@ -630,6 +635,38 @@ class FeedTab(private val s: MainScreen) {
         else -> "${sec / 3600} ч ${(sec % 3600) / 60} мин"
     }
 
+    // ================================================================ ✏ fixing a caption
+
+    private fun editCaption(post: Post) {
+        val chat = chatId
+        if (chat == 0L) return
+        net.execute {
+            val ms = (Tg.call(TdApi.GetMessages(chat, post.ids.toLongArray())) as? TdApi.Messages)?.messages?.filterNotNull().orEmpty()
+            // the message that carries the caption; no caption at all: the first photo gets one
+            val target = ms.firstOrNull { captionOf(it.content)?.text?.isNotBlank() == true }
+                ?: ms.firstOrNull { it.content is TdApi.MessagePhoto } ?: ms.firstOrNull()
+            s.ui.post {
+                if (target == null) { act.toast("Не нашёл этот пост в канале"); return@post }
+                act.startActivity(com.dave.framegrabber.ui.telegram.PostActivity.editIntent(act, chat, target.id,
+                    captionOf(target.content)?.text.orEmpty()))
+            }
+        }
+    }
+
+    private fun onContentChanged(id: Long, c: TdApi.MessageContent) {
+        val cap = captionOf(c)?.takeIf { it.text.isNotBlank() }
+        fun fix(l: MutableList<Post>): Boolean {
+            val i = l.indexOfFirst { id in it.ids }
+            if (i < 0) return false
+            val p = l[i]
+            l[i] = Post(p.ids, p.date, cap ?: p.caption, p.media)
+            return true
+        }
+        val shown = fix(posts)
+        saved?.posts?.let { (it as? MutableList<Post>)?.let(::fix) }
+        if (shown) adapter.notifyDataSetChanged()
+    }
+
     // ================================================================ «Любимые»
 
     private fun favIcon() {
@@ -1054,6 +1091,14 @@ class FeedTab(private val s: MainScreen) {
             contentDescription = "Удалить пост"
             setOnClickListener { askDelete(post) }
         }, LinearLayout.LayoutParams((32 * d).toInt(), (32 * d).toInt()))
+        // ✏: fix the caption (studio, models, tags) of a post with photos
+        if (post.media.any { it.video == null }) bottom.addView(ImageView(act).apply {
+            setImageResource(R.drawable.ic_edit); setColorFilter(act.tc(R.color.textDim))
+            setBackgroundResource(R.drawable.btn_icon_glass)
+            val p = (7 * d).toInt(); setPadding(p, p, p, p)
+            contentDescription = "Исправить подпись"
+            setOnClickListener { editCaption(post) }
+        }, LinearLayout.LayoutParams((32 * d).toInt(), (32 * d).toInt()).apply { marginStart = (8 * d).toInt() })
         val fav = favs.isFav(chatId, post.ids)
         bottom.addView(ImageView(act).apply {
             setImageResource(if (fav) R.drawable.ic_heart else R.drawable.ic_heart_outline)

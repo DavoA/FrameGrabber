@@ -61,7 +61,6 @@ class QueueActivity : Activity() {
     private val picked = mutableListOf<Video>()
     /** Composing: which picked video is on the post page now, and what was composed so far. */
     private var step = -1
-    private val composed = mutableListOf<PostQueue.Item>()
 
     private val onQueue: () -> Unit = { ui.removeCallbacks(redrawStatus); ui.postDelayed(redrawStatus, 300) }
     private val redrawStatus = Runnable { if (!isDestroyed) buildStatus() }
@@ -282,6 +281,15 @@ class QueueActivity : Activity() {
 
     // ================================================================ composing, one post after another
 
+    /** One post of the queue while composing: what its page was filled with. */
+    private class Draft(
+        var opened: Boolean = false, var ready: Boolean = false,
+        var studio: String = "", var models: List<String> = emptyList(), var tags: List<String> = emptyList(),
+        var files: List<String> = emptyList(), var hashes: List<Long> = emptyList(), var video: Boolean = true,
+        var text: String = "", var title: String = "", var videoKey: String = "",
+    )
+    private val drafts = mutableListOf<Draft>()
+
     private fun startComposing() {
         if (picked.isEmpty()) return
         if (Tg.state != Tg.State.READY) {
@@ -290,33 +298,52 @@ class QueueActivity : Activity() {
                 .setPositiveButton("OK", null).show()
             return
         }
-        composed.clear()
+        drafts.clear(); repeat(picked.size) { drafts += Draft() }
         step = 0
         openStep()
     }
 
+    /** The next post that isn't ready yet (after [from], then from the start), or -1. */
+    private fun nextUnready(from: Int): Int {
+        for (k in from + 1 until drafts.size) if (!drafts[k].ready) return k
+        for (k in 0..minOf(from, drafts.size - 1)) if (!drafts[k].ready) return k
+        return -1
+    }
+
     private fun openStep() {
         val v = picked[step]
+        val dr = drafts[step]
         btnNext.isEnabled = false; btnNext.text = "Открываю пост ${step + 1}…"
         io.execute {
             val p = Projects.load(this, v.s.id)
             val frames = p?.frames.orEmpty()
             val dir = Projects.dir(this, v.s.id)
-            val dur = if (v.reachable) runCatching {
-                MediaMetadataRetriever().run {
-                    try { setDataSource(this@QueueActivity, v.s.uri); extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L }
-                    finally { release() }
-                }
-            }.getOrDefault(0L) * 1000 else 0L
-            val key = PostLog.videoKey(maxOf(v.size, 0), dur)
+            val key = dr.videoKey.ifEmpty {
+                val dur = if (v.reachable) runCatching {
+                    MediaMetadataRetriever().run {
+                        try { setDataSource(this@QueueActivity, v.s.uri); extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L }
+                        finally { release() }
+                    }
+                }.getOrDefault(0L) * 1000 else 0L
+                PostLog.videoKey(maxOf(v.size, 0), dur)
+            }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 updateNext()
-                if (frames.size < PostCaption.PHOTOS) { toast("У «${v.s.name}» меньше ${PostCaption.PHOTOS} кадров — пропускаю"); afterStep(); return@runOnUiThread }
+                dr.videoKey = key
+                if (frames.size < PostCaption.PHOTOS) {
+                    toast("У «${v.s.name}» меньше ${PostCaption.PHOTOS} кадров — убираю из очереди")
+                    removeStep(); return@runOnUiThread
+                }
+                dr.opened = true
+                val steps = IntArray(drafts.size) { k -> when { drafts[k].ready -> 2; drafts[k].opened -> 1; else -> 0 } }
+                val last = drafts.indices.none { k -> k != step && !drafts[k].ready }
+                val pre = if (dr.studio.isEmpty() && dr.models.isEmpty() && dr.tags.isEmpty() && dr.files.isEmpty()) null
+                    else PostActivity.Prefill(dr.studio, dr.models, dr.tags, dr.files, dr.video)
                 @Suppress("DEPRECATION")
                 startActivityForResult(PostActivity.queueIntent(this,
                     frames.map { File(dir, it.file).path }, frames.map { it.timeUs },
-                    v.s.name, key, if (v.reachable) v.s.uri else null, step + 1, picked.size), REQ_POST)
+                    v.s.name, key, if (v.reachable) v.s.uri else null, step + 1, picked.size, steps, last, pre), REQ_POST)
             }
         }
     }
@@ -324,42 +351,85 @@ class QueueActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_POST || step < 0) return
-        val v = picked.getOrNull(step) ?: return
-        if (resultCode == RESULT_OK && data != null) {
-            composed += PostQueue.Item(
-                id = System.currentTimeMillis().toString(36) + "_" + step,
-                title = data.getStringExtra(PostActivity.RES_TITLE) ?: v.s.name,
-                videoName = v.s.name,
-                photos = data.getStringArrayListExtra(PostActivity.RES_FILES).orEmpty(),
-                caption = data.getStringExtra(PostActivity.RES_TEXT) ?: "",
-                video = if (data.getBooleanExtra(PostActivity.RES_VIDEO, false)) v.s.uri.toString() else null,
-            )
-            afterStep()
-        } else {
-            // back from a post page: what now?
-            AlertDialog.Builder(this, R.style.DialogTheme)
-                .setTitle("Пост ${step + 1} из ${picked.size}")
-                .setItems(arrayOf("Вернуться к этому посту", "Пропустить это видео", "Отменить всю очередь")) { _, i ->
-                    when (i) {
-                        0 -> openStep()
-                        1 -> afterStep()
-                        else -> { step = -1; composed.clear(); toast("Очередь не создана") }
-                    }
-                }
-                .setOnCancelListener { openStep() }
-                .show()
+        if (requestCode != REQ_POST || step < 0 || step >= drafts.size) return
+        val dr = drafts[step]
+        if (data != null) {
+            dr.studio = data.getStringExtra(PostActivity.RES_STUDIO).orEmpty()
+            dr.models = data.getStringArrayListExtra(PostActivity.RES_MODELS).orEmpty()
+            dr.tags = data.getStringArrayListExtra(PostActivity.RES_TAGS).orEmpty()
+            dr.files = data.getStringArrayListExtra(PostActivity.RES_FILES).orEmpty()
+            dr.hashes = data.getLongArrayExtra(PostActivity.RES_HASHES)?.toList().orEmpty()
+            dr.video = data.getBooleanExtra(PostActivity.RES_VIDEO, true)
+            dr.text = data.getStringExtra(PostActivity.RES_TEXT).orEmpty()
+            dr.title = data.getStringExtra(PostActivity.RES_TITLE).orEmpty()
+            dr.ready = resultCode == RESULT_OK || (dr.ready && data.getBooleanExtra(PostActivity.RES_VALID, false))
+        }
+        when (resultCode) {
+            RESULT_OK -> {
+                val n = nextUnready(step)
+                if (n < 0) finishComposing() else { step = n; openStep() }
+            }
+            PostActivity.RESULT_JUMP -> {
+                val k = data?.getIntExtra(PostActivity.RES_JUMP, -1) ?: -1
+                if (k in drafts.indices) { step = k; openStep() } else openStep()
+            }
+            else -> askAfterBack()
         }
     }
 
-    private fun afterStep() {
-        step++
-        if (step < picked.size) { openStep(); return }
+    /** Back from a post page: what now? (what was typed there is kept) */
+    private fun askAfterBack() {
+        AlertDialog.Builder(this, R.style.DialogTheme)
+            .setTitle("Пост ${step + 1} из ${picked.size}")
+            .setItems(arrayOf("Вернуться к этому посту", "Убрать это видео из очереди", "Отменить всю очередь")) { _, i ->
+                when (i) {
+                    0 -> openStep()
+                    1 -> removeStep()
+                    else -> { step = -1; drafts.clear(); toast("Очередь не создана") }
+                }
+            }
+            .setOnCancelListener { openStep() }
+            .show()
+    }
+
+    private fun removeStep() {
+        if (step !in drafts.indices) return
+        drafts.removeAt(step); picked.removeAt(step)
+        buildList(); updateNext()
+        if (drafts.isEmpty()) { step = -1; toast("Очередь не создана"); return }
+        val n = nextUnready(maxOf(step - 1, -1))
+        if (n < 0) { finishComposing(); return }
+        step = n; openStep()
+    }
+
+    private fun finishComposing() {
         step = -1
-        if (composed.isEmpty()) { toast("Ни одного поста не составлено"); return }
-        val n = composed.size
-        PostQueue.add(this, composed.toList())
-        composed.clear(); picked.clear()
+        val ready = drafts.indices.filter { drafts[it].ready }
+        if (ready.isEmpty()) { toast("Ни одного поста не составлено"); return }
+        val stamp = System.currentTimeMillis().toString(36)
+        val items = ready.map { k ->
+            val dr = drafts[k]; val v = picked[k]
+            PostQueue.Item(
+                id = "${stamp}_$k", title = dr.title.ifBlank { v.s.name }, videoName = v.s.name,
+                photos = dr.files, caption = dr.text, video = if (dr.video && v.reachable) v.s.uri.toString() else null,
+            )
+        }
+        // remembered once, now: names for the hints, tag use, and «это уже было» for the future
+        val store = com.dave.framegrabber.telegram.TgStore(this)
+        val log = PostLog(this)
+        val lib = com.dave.framegrabber.telegram.TagLibrary(this)
+        ready.forEach { k ->
+            val dr = drafts[k]
+            runCatching {
+                store.rememberUsed(dr.studio, dr.models)
+                lib.countUse(dr.tags)
+                log.add(PostLog.Post(System.currentTimeMillis(), store.chat, 0, null, dr.studio, dr.models, dr.tags,
+                    picked[k].s.name, dr.videoKey, dr.hashes))
+            }
+        }
+        val n = items.size
+        PostQueue.add(this, items)
+        drafts.clear(); picked.clear()
         buildList(); updateNext(); buildStatus()
         AlertDialog.Builder(this, R.style.DialogTheme)
             .setTitle("Очередь запущена ✓")
