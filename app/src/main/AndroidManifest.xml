@@ -119,14 +119,26 @@
             android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".ui.player.PlayerActivity"
-            android:exported="false"
+            android:exported="true"
+            android:label="Плеер FrameGrabber"
             android:launchMode="singleTask"
             android:taskAffinity="com.dave.framegrabber.player"
             android:autoRemoveFromRecents="true"
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
-            android:theme="@style/AppTheme" />
+            android:theme="@style/AppTheme">
+            <!-- «Открыть с помощью»: a separate choice next to «Кадры из видео», straight into the player -->
+            <intent-filter android:label="Плеер FrameGrabber">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="application/x-matroska" />
+                <data android:mimeType="application/x-mpegts" />
+            </intent-filter>
+        </activity>
         <receiver
             android:name=".data.Updater$InstallReceiver"
             android:exported="false" />

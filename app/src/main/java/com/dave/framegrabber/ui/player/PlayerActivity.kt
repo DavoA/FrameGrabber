@@ -182,14 +182,31 @@ class PlayerActivity : Activity() {
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }
 
-        open(Uri.parse(intent.getStringExtra(EXTRA_URI)), intent.getLongExtra(EXTRA_START, -1), intent.getStringExtra(EXTRA_NAME))
+        openFrom(intent)
         ui.post(tick)
+    }
+
+    /**
+     * From inside the app (EXTRA_URI), or «Открыть с помощью → Плеер FrameGrabber» from another app
+     * (Telegram, a file manager…): the video comes as the intent's data or as a shared stream.
+     */
+    private fun openFrom(i: Intent) {
+        @Suppress("DEPRECATION")
+        val uri = i.getStringExtra(EXTRA_URI)?.let(Uri::parse) ?: i.data
+            ?: (if (android.os.Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else i.getParcelableExtra(Intent.EXTRA_STREAM))
+        if (uri == null) { finish(); return }
+        val name = i.getStringExtra(EXTRA_NAME) ?: runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+        open(uri, i.getLongExtra(EXTRA_START, -1), name)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        open(Uri.parse(intent.getStringExtra(EXTRA_URI)), intent.getLongExtra(EXTRA_START, -1), intent.getStringExtra(EXTRA_NAME))
+        openFrom(intent)
     }
 
     override fun onResume() {
