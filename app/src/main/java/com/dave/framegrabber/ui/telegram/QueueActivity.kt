@@ -339,7 +339,7 @@ class QueueActivity : Activity() {
                 val steps = IntArray(drafts.size) { k -> when { drafts[k].ready -> 2; drafts[k].opened -> 1; else -> 0 } }
                 val last = drafts.indices.none { k -> k != step && !drafts[k].ready }
                 val pre = if (dr.studio.isEmpty() && dr.models.isEmpty() && dr.tags.isEmpty() && dr.files.isEmpty()) null
-                    else PostActivity.Prefill(dr.studio, dr.models, dr.tags, dr.files, dr.video)
+                    else PostActivity.Companion.Prefill(dr.studio, dr.models, dr.tags, dr.files, dr.video)
                 @Suppress("DEPRECATION")
                 startActivityForResult(PostActivity.queueIntent(this,
                     frames.map { File(dir, it.file).path }, frames.map { it.timeUs },
