@@ -93,6 +93,7 @@ class SettingsDialog(private val s: MainScreen) {
         bindTorrents(v)
         bindLock(v)
         bindUpdate(v)
+        bindPublish(v)
         v.findViewById<View>(R.id.btnStorage).setOnClickListener {
             openDlg?.dismiss()
             s.act.startActivity(com.dave.framegrabber.ui.StorageActivity.intent(s.act))
@@ -103,6 +104,31 @@ class SettingsDialog(private val s: MainScreen) {
 
     /** Color scheme: green, pink, orange, red, purple — the app is redrawn in it. */
     private var openDlg: AlertDialog? = null
+
+    /** «Заливка в канал»: videos only over Wi-Fi. */
+    private fun bindPublish(v: View) {
+        val box = v.findViewById<android.widget.LinearLayout>(R.id.publishBox)
+        val d = s.act.resources.displayMetrics.density
+        val N = com.dave.framegrabber.tgclient.Net
+        fun build() {
+            box.removeAllViews()
+            val on = N.wifiOnly(s.act)
+            box.addView(TextView(s.act).apply {
+                text = (if (on) "● " else "○ ") + "Видео — только по Wi-Fi"; textSize = 15f
+                setTextColor(s.act.tc(if (on) R.color.text else R.color.textDim))
+                setBackgroundResource(R.drawable.bg_option); isSelected = on
+                setPadding((14 * d).toInt(), (12 * d).toInt(), (14 * d).toInt(), (12 * d).toInt())
+                layoutParams = android.widget.LinearLayout.LayoutParams(-1, -2).apply { topMargin = (6 * d).toInt() }
+                setOnClickListener { N.setWifiOnly(s.act, !on); build() }
+            })
+            box.addView(TextView(s.act).apply {
+                text = if (on) "Пост с видео на мобильном интернете ждёт Wi-Fi и уходит сам; если Wi-Fi пропал посреди заливки — она встаёт на паузу и продолжается с того же места. Посты только с фото уходят и по мобильному."
+                    else "Без интернета пост или очередь не падают: ждут сеть и уходят сами. Можно составить их заранее, офлайн."
+                textSize = 12f; setTextColor(s.act.tc(R.color.textDim)); setPadding(0, (6 * d).toInt(), 0, 0)
+            })
+        }
+        build()
+    }
 
     /** «Обновление»: the installed version, check now, check by itself at start. */
     private fun bindUpdate(v: View) {

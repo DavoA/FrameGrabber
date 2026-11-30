@@ -54,6 +54,8 @@ object TgPublish {
     @Volatile var bytesTotal = 0L; private set
     @Volatile var etaSec = -1L; private set
     @Volatile var what = ""; private set
+    /** Waiting for the internet (or for Wi-Fi): [stage] says which. */
+    @Volatile var waitingNet = false; private set
     /** (time, bytes) of the last ~20 s: the speed for «осталось». */
     private val samples = java.util.ArrayDeque<Pair<Long, Long>>()
     @Volatile var doneText: String? = null; private set
@@ -88,8 +90,17 @@ object TgPublish {
         val openFds = ArrayList<ParcelFileDescriptor>()
         try {
             if (Tg.state != Tg.State.READY) throw IllegalStateException("Сначала войди в Telegram во вкладке «Канал»")
+            // no internet (or only mobile with «только по Wi-Fi»): the post waits, it doesn't fail
+            val needWifi = r.video != null && Net.wifiOnly(ctx)
+            while (!Net.ok(needWifi)) {
+                if (cancelled) throw InterruptedException()
+                waitingNet = true
+                step(netWaitText(needWifi), 0f)
+                Thread.sleep(2000)
+            }
+            if (waitingNet) { waitingNet = false; Net.tellTelegram(); Thread.sleep(1500) }
             step("Ищу канал…", 0f)
-            val chat = Tg.call(TdApi.SearchPublicChat(r.channel)) as? TdApi.Chat
+            val chat = Tg.call(TdApi.SearchPublicChat(r.channel), 90) as? TdApi.Chat
                 ?: throw IllegalStateException("Канал @${r.channel} не найден")
             // sends left hanging from before (app closed mid-upload, files gone): Telegram keeps
             // retrying them and the new upload waits behind them — remove them first
@@ -289,7 +300,21 @@ object TgPublish {
                     settle()
                 }
                 while (!allSent.await(2, TimeUnit.SECONDS)) {
-                    if (cancelled) { dropPost(); throw InterruptedException() }
+                    if (cancelled) { Net.holdOff(false); dropPost(); throw InterruptedException() }
+                    // the internet is gone (or Wi-Fi only and now mobile): Telegram keeps what is
+                    // uploaded and goes on by itself later — just wait, the clocks don't run meanwhile
+                    if (!Net.ok(needWifi)) {
+                        if (needWifi && Net.online && !Net.wifi) Net.holdOff(true)
+                        waitingNet = true
+                        lastProgress = System.currentTimeMillis()
+                        step(netWaitText(needWifi) + "\nУже загружено: ${mb(bytesDone)} из ${mb(bytesTotal)}", fraction)
+                        continue
+                    }
+                    if (waitingNet) {
+                        waitingNet = false; Net.holdOff(false); Net.tellTelegram()
+                        lastProgress = System.currentTimeMillis()
+                        step("Сеть есть — продолжаю заливку…", fraction)
+                    }
                     val idle = System.currentTimeMillis() - lastProgress
                     // nothing moves: ask Telegram what it is doing with the video, show it
                     if (idle > 40_000 && System.currentTimeMillis() - lastDiag > 10_000 && videoFiles.isNotEmpty()) {
@@ -323,12 +348,18 @@ object TgPublish {
         } catch (e: Throwable) {
             error = e.message ?: e.javaClass.simpleName
         } finally {
+            waitingNet = false
+            runCatching { Net.holdOff(false) }
             openFds.forEach { runCatching { it.close() } }
             tmp.deleteRecursively()
             running = false
             changed()
         }
     }
+
+    private fun netWaitText(needWifi: Boolean) =
+        if (needWifi && Net.online) "Жду Wi-Fi — пост уйдёт сам, как только подключишься (в настройках: видео только по Wi-Fi)"
+        else "Нет интернета — жду, пост уйдёт сам, как только появится сеть"
 
     /** No byte uploaded for this long = stuck. */
     private const val STALL_MS = 5 * 60_000L
