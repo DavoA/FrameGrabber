@@ -605,6 +605,7 @@ class FeedTab(private val s: MainScreen) {
             upStage!!.text = if (P.bytesTotal > 0 && !P.waitingNet && !P.stage.startsWith("Видео стоит") && !P.stage.startsWith("Сеть есть")) {
                 val left = P.etaSec
                 "$pct% · ${mbs(P.bytesDone)} из ${mbs(P.bytesTotal)}" +
+                    (if (P.speedBps >= 0) " · ↑ ${P.speedText(P.speedBps)}" else "") +
                     (if (left >= 0) " · осталось ${eta(left)}" else " · считаю, сколько осталось…")
             } else P.stage
             upCancel!!.visibility = View.VISIBLE

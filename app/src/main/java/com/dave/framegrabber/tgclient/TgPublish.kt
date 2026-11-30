@@ -53,6 +53,8 @@ object TgPublish {
     @Volatile var bytesDone = 0L; private set
     @Volatile var bytesTotal = 0L; private set
     @Volatile var etaSec = -1L; private set
+    /** Real sending speed right now (bytes/s, from the phone's network counter), -1 = unknown. */
+    @Volatile var speedBps = -1L; private set
     @Volatile var what = ""; private set
     /** Waiting for the internet (or for Wi-Fi): [stage] says which. */
     @Volatile var waitingNet = false; private set
@@ -68,7 +70,7 @@ object TgPublish {
         if (running) return
         pending = r
         running = true; error = null; doneText = null; cancelled = false; stage = "Готовлю…"; fraction = 0f
-        bytesDone = 0; bytesTotal = 0; etaSec = -1; samples.clear()
+        bytesDone = 0; bytesTotal = 0; etaSec = -1; speedBps = -1; samples.clear()
         what = when {
             r.video == null -> "${r.photos.size} фото"
             else -> "${r.photos.size} фото + видео"
@@ -193,19 +195,8 @@ object TgPublish {
                     is TdApi.UpdateFile -> if (sizes.containsKey(u.file.id)) {
                         if ((uploaded[u.file.id] ?: -1L) != u.file.remote.uploadedSize) lastProgress = System.currentTimeMillis()
                         uploaded[u.file.id] = if (u.file.remote.isUploadingCompleted) sizes[u.file.id] ?: 0 else u.file.remote.uploadedSize
-                        val total = sizes.values.sum().coerceAtLeast(1)
-                        val done = uploaded.values.sum()
-                        synchronized(samples) {
-                            val now = System.currentTimeMillis()
-                            samples.addLast(now to done)
-                            while (samples.size > 2 && now - samples.first().first > 20_000) samples.removeFirst()
-                            val (t0, b0) = samples.first()
-                            val speed = if (now - t0 > 1500) (done - b0) * 1000.0 / (now - t0) else 0.0
-                            etaSec = if (speed > 1) ((total - done) / speed).toLong() else -1
-                        }
-                        bytesDone = done; bytesTotal = total
-                        step((if (r.sendAt > 0) "Загружаю (пост запланирован)… " else "Загружаю… ") +
-                            "${mb(uploaded.values.sum())} из ${mb(total)}", 0.25f + 0.75f * uploaded.values.sum() / total)
+                        // shown by tick(): Telegram reports only the finished beginning of a file
+                        // (parts go in parallel), so its number jumps by tens of MB
                     }
                     is TdApi.UpdateMessageSendSucceeded -> if (u.message.chatId == chat.id) {
                         succeeded[u.oldMessageId] = u.message.id; lastProgress = System.currentTimeMillis()
@@ -244,6 +235,39 @@ object TgPublish {
                 fun dropPost() {
                     val ids = (waiting + sent).toLongArray()
                     if (ids.isNotEmpty()) Tg.call(TdApi.DeleteMessages(chat.id, ids, true))
+                }
+                // what really leaves the phone, second by second (the app's own network counter)
+                val uid = android.os.Process.myUid()
+                val tx0 = android.net.TrafficStats.getUidTxBytes(uid)
+                var lastTx = tx0; var lastTick = System.currentTimeMillis()
+                val perSec = java.util.ArrayDeque<Long>()
+                fun tick() {
+                    val total = sizes.values.sum().coerceAtLeast(1)
+                    val confirmed = uploaded.values.sum()
+                    val now = System.currentTimeMillis()
+                    val tx = android.net.TrafficStats.getUidTxBytes(uid)
+                    var shown = confirmed
+                    if (tx0 >= 0 && tx >= 0) {
+                        val dt = (now - lastTick).coerceAtLeast(1)
+                        val delta = (tx - lastTx).coerceAtLeast(0)
+                        perSec.addLast(delta * 1000 / dt); while (perSec.size > 3) perSec.removeFirst()
+                        speedBps = perSec.sum() / perSec.size
+                        if (delta > 32 * 1024) lastProgress = now   // bytes are going: not stuck
+                        lastTx = tx
+                        shown = maxOf(confirmed, minOf(tx - tx0, total - 1))
+                    }
+                    lastTick = now
+                    synchronized(samples) {
+                        samples.addLast(now to shown)
+                        while (samples.size > 2 && now - samples.first().first > 20_000) samples.removeFirst()
+                        val (t0, b0) = samples.first()
+                        val speed = if (now - t0 > 1500) (shown - b0) * 1000.0 / (now - t0) else 0.0
+                        etaSec = if (speed > 1) ((total - shown) / speed).toLong() else -1
+                    }
+                    bytesDone = shown; bytesTotal = total
+                    val sp = if (speedBps >= 0) " · ↑ ${speedText(speedBps)}" else ""
+                    step((if (r.sendAt > 0) "Загружаю (пост запланирован)… " else "Загружаю… ") +
+                        "${mb(shown)} из ${mb(total)}$sp", 0.25f + 0.75f * shown / total)
                 }
                 var diag = ""
                 var lastDiag = 0L
@@ -299,7 +323,7 @@ object TgPublish {
                     step("Видео отправлено заново…", fraction)
                     settle()
                 }
-                while (!allSent.await(2, TimeUnit.SECONDS)) {
+                while (!allSent.await(1, TimeUnit.SECONDS)) {
                     if (cancelled) { Net.holdOff(false); dropPost(); throw InterruptedException() }
                     // the internet is gone (or Wi-Fi only and now mobile): Telegram keeps what is
                     // uploaded and goes on by itself later — just wait, the clocks don't run meanwhile
@@ -315,6 +339,7 @@ object TgPublish {
                         lastProgress = System.currentTimeMillis()
                         step("Сеть есть — продолжаю заливку…", fraction)
                     }
+                    tick()
                     val idle = System.currentTimeMillis() - lastProgress
                     // nothing moves: ask Telegram what it is doing with the video, show it
                     if (idle > 40_000 && System.currentTimeMillis() - lastDiag > 10_000 && videoFiles.isNotEmpty()) {
@@ -355,6 +380,11 @@ object TgPublish {
             running = false
             changed()
         }
+    }
+
+    fun speedText(bps: Long) = when {
+        bps >= 1L shl 20 -> String.format(java.util.Locale.US, "%.1f МБ/с", bps / 1048576.0)
+        else -> "${bps / 1024} КБ/с"
     }
 
     private fun netWaitText(needWifi: Boolean) =
