@@ -93,11 +93,12 @@ object TgPublish {
         try {
             if (Tg.state != Tg.State.READY) throw IllegalStateException("Сначала войди в Telegram во вкладке «Канал»")
             // no internet (or only mobile with «только по Wi-Fi»): the post waits, it doesn't fail
-            val needWifi = r.video != null && Net.wifiOnly(ctx)
-            while (!Net.ok(needWifi)) {
+            // read every time: switching the setting off lets a waiting post go at once
+            fun needWifi() = r.video != null && Net.wifiOnly(ctx)
+            while (!Net.ok(needWifi())) {
                 if (cancelled) throw InterruptedException()
                 waitingNet = true
-                step(netWaitText(needWifi), 0f)
+                step(netWaitText(needWifi()), 0f)
                 Thread.sleep(2000)
             }
             if (waitingNet) { waitingNet = false; Net.tellTelegram(); Thread.sleep(1500) }
@@ -327,11 +328,11 @@ object TgPublish {
                     if (cancelled) { Net.holdOff(false); dropPost(); throw InterruptedException() }
                     // the internet is gone (or Wi-Fi only and now mobile): Telegram keeps what is
                     // uploaded and goes on by itself later — just wait, the clocks don't run meanwhile
-                    if (!Net.ok(needWifi)) {
-                        if (needWifi && Net.online && !Net.wifi) Net.holdOff(true)
+                    if (!Net.ok(needWifi())) {
+                        if (needWifi() && Net.online && !Net.wifi) Net.holdOff(true)
                         waitingNet = true
                         lastProgress = System.currentTimeMillis()
-                        step(netWaitText(needWifi) + "\nУже загружено: ${mb(bytesDone)} из ${mb(bytesTotal)}", fraction)
+                        step(netWaitText(needWifi()) + "\nУже загружено: ${mb(bytesDone)} из ${mb(bytesTotal)}", fraction)
                         continue
                     }
                     if (waitingNet) {

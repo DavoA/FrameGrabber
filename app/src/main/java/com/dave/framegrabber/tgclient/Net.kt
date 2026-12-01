@@ -21,14 +21,18 @@ object Net {
     fun wifiOnly(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("wifiOnly", false)
     fun setWifiOnly(ctx: Context, on: Boolean) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("wifiOnly", on).apply()
 
+    private var cm: ConnectivityManager? = null
+
     fun install(ctx: Context) {
         val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return
+        this.cm = cm
         read(cm, cm.activeNetwork)
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(n: Network) { read(cm, n); tellTelegram() }
                 override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) { val w = wifi; val o = online; set(c); if (w != wifi || o != online) tellTelegram() }
-                override fun onLost(n: Network) { online = false; wifi = false; tellTelegram() }
+                // switching Wi-Fi ↔ mobile also «loses» the old one: ask what is there now
+                override fun onLost(n: Network) { read(cm, cm.activeNetwork); tellTelegram() }
             })
         }
     }
@@ -62,5 +66,9 @@ object Net {
         runCatching { Tg.call(TdApi.SetNetworkType(type()), 10) }
     }
 
-    fun ok(needWifi: Boolean) = online && (!needWifi || wifi)
+    /** Asked live (not only from the callbacks, which can come in a confusing order). */
+    fun ok(needWifi: Boolean): Boolean {
+        cm?.let { c -> runCatching { read(c, c.activeNetwork) } }
+        return online && (!needWifi || wifi)
+    }
 }
