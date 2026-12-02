@@ -107,8 +107,35 @@ class SiteTab(private val s: MainScreen) {
 
     fun onShown() {
         if (!started) { started = true; search(""); return }
-        // back on the tab after a minute or more: fresh results (same search, same place on top)
-        if (nativeBox.visibility == View.VISIBLE && !loading && System.currentTimeMillis() - loadedAt > 60_000) refresh()
+        // back after a minute or more (e.g. from a torrent page): new torrents are added on top,
+        // the list stays where you were — no jump to the top
+        if (nativeBox.visibility == View.VISIBLE && !loading && System.currentTimeMillis() - loadedAt > 60_000) softRefresh()
+    }
+
+    /** Reads the first page again and puts only what is new above, keeping the place in the list. */
+    private fun softRefresh() {
+        if (loading || rows.isEmpty()) { if (rows.isEmpty()) refresh(); return }
+        loading = true
+        val q = query; val so = sort
+        io.execute {
+            val r = runCatching { com.dave.framegrabber.site.Lab.search(act.applicationContext, q, so, true, 0) }
+            s.ui.post {
+                loading = false
+                if (q != query || so != sort) return@post
+                r.onSuccess { res ->
+                    loadedAt = System.currentTimeMillis()
+                    val have = rows.mapTo(HashSet()) { it.id }
+                    val fresh = res.rows.filter { it.id !in have && !siteStore.isHidden(it.title, it.forum) }
+                    if (fresh.isEmpty()) return@onSuccess
+                    val first = list.firstVisiblePosition
+                    val top = list.getChildAt(0)?.top ?: 0
+                    rows.addAll(0, fresh)
+                    adapter.notifyDataSetChanged()
+                    list.setSelectionFromTop(first + fresh.size, top)
+                    act.toast("Новых раздач сверху: ${fresh.size}")
+                }
+            }
+        }
     }
 
     /** The same search again, from the first page. */
