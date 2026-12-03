@@ -65,7 +65,20 @@ class QueueActivity : Activity() {
     private var step = -1
 
     private val onQueue: () -> Unit = { ui.removeCallbacks(redrawStatus); ui.postDelayed(redrawStatus, 300) }
-    private val redrawStatus = Runnable { if (!isDestroyed) { buildStatus(); if (!TgPublish.running) buildHistory() } }
+    /** What the status card shows; when only the progress changed, the card isn't rebuilt (taps don't get lost). */
+    private var statusKey = ""
+    private var liveSub: TextView? = null
+    private var liveBar: ProgressBar? = null
+    private fun statusKeyNow() = PostQueue.items(this).joinToString { "${it.id}${it.state}${it.fresh}" } + PostQueue.held(this) + TgPublish.running
+    private val redrawStatus = Runnable {
+        if (isDestroyed) return@Runnable
+        if (statusKeyNow() == statusKey && liveSub != null) {
+            liveSub?.text = TgPublish.stage
+            liveBar?.progress = (TgPublish.fraction * 1000).toInt()
+            return@Runnable
+        }
+        buildStatus(); if (!TgPublish.running) buildHistory()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -135,6 +148,7 @@ class QueueActivity : Activity() {
 
     private fun buildStatus() {
         status.removeAllViews()
+        statusKey = statusKeyNow(); liveSub = null; liveBar = null
         val items = PostQueue.items(this)
         if (items.isEmpty()) return
         val card = LinearLayout(this, null, 0, R.style.Card)
@@ -173,20 +187,32 @@ class QueueActivity : Activity() {
                 PostQueue.State.DONE -> it.result ?: "в канале"
                 PostQueue.State.FAILED -> "не ушёл: " + (it.error ?: "ошибка")
             }
-            col.addView(TextView(this).apply { text = sub; textSize = 12f; setTextColor(tc(if (it.state == PostQueue.State.FAILED) R.color.danger else R.color.textDim)) })
-            // «🔁 свежая копия»: the video goes as new files (for a post that got stuck)
+            col.addView(TextView(this).apply {
+                text = sub; textSize = 12f; setTextColor(tc(if (it.state == PostQueue.State.FAILED) R.color.danger else R.color.textDim))
+                if (it.state == PostQueue.State.SENDING) liveSub = this
+            })
+            // «🔁 свежая копия»: a switch-like button — the video goes as new files (for a post that got stuck)
             if (it.video != null && it.state != PostQueue.State.DONE) col.addView(TextView(this).apply {
                 val on = it.fresh
-                text = (if (on) "🔁 Свежая копия видео: да" else "🔁 Свежая копия видео: нет")
-                textSize = 12f
-                setTextColor(tc(if (on) R.color.accent else R.color.textDim))
-                setPadding(0, (4 * d).toInt(), 0, (2 * d).toInt())
-                if (it.state != PostQueue.State.SENDING) setOnClickListener { _ ->
-                    PostQueue.setFresh(this@QueueActivity, it.id, !on); buildStatus()
+                val canTap = it.state != PostQueue.State.SENDING
+                text = if (on) "🔁 Свежая копия видео: ВКЛ" else "🔁 Свежая копия видео: ВЫКЛ"
+                textSize = 12.5f
+                setTextColor(if (on) android.graphics.Color.WHITE else tc(R.color.text))
+                background = GradientDrawable().apply {
+                    cornerRadius = 16 * d
+                    if (on) setColor(tc(R.color.accent)) else setStroke((1.2f * d).toInt(), tc(R.color.accent))
                 }
-            })
+                alpha = if (canTap) 1f else 0.5f
+                setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
+                isClickable = canTap
+                if (canTap) setOnClickListener { _ ->
+                    PostQueue.setFresh(this@QueueActivity, it.id, !on); buildStatus()
+                    toast(if (!on) "Видео этого поста уйдёт свежей копией" else "Видео уйдёт как есть")
+                }
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = (6 * d).toInt() })
             if (it.state == PostQueue.State.SENDING && TgPublish.running) col.addView(
                 ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    liveBar = this
                     max = 1000; progress = (TgPublish.fraction * 1000).toInt()
                     progressTintList = android.content.res.ColorStateList.valueOf(tc(R.color.accent))
                 }, LinearLayout.LayoutParams(-1, (6 * d).toInt()).apply { topMargin = (4 * d).toInt() })
