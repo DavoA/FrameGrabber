@@ -119,8 +119,10 @@ class SplitService : Service() {
         if (Build.VERSION.SDK_INT >= 35) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
         else startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (job == null && batch.isEmpty()) { stopSelf(); return START_NOT_STICKY }
-        if (job != null) Thread({ run(job) }, "split").start()
-        else Thread({ runBatch(batch, SplitState.batchLimit) }, "split").start()
+        // below the screen: cutting gigabytes shouldn't make the app lag
+        val bg = android.os.Process.THREAD_PRIORITY_BACKGROUND
+        if (job != null) Thread({ android.os.Process.setThreadPriority(bg); run(job) }, "split").start()
+        else Thread({ android.os.Process.setThreadPriority(bg); runBatch(batch, SplitState.batchLimit) }, "split").start()
         return START_NOT_STICKY
     }
 

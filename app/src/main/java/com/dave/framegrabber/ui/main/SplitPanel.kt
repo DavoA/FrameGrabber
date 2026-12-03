@@ -144,8 +144,15 @@ class SplitPanel(private val s: MainScreen) {
         hint.text = "Считаю размеры частей…"
         val ctx = s.act.applicationContext
         Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            var lastPost = 0L
             val r = runCatching {
-                SplitPlan.scan(ctx, uri, fileBytes) { f -> s.ui.post { if (s.video.uri == uri) hint.text = "Считаю размеры частей… ${(f * 100).toInt()}%" }; s.video.uri == uri }
+                SplitPlan.scan(ctx, uri, fileBytes) { f ->
+                    // at most 4 times a second to the screen (not for every frame)
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (now - lastPost > 250) { lastPost = now; s.ui.post { if (s.video.uri == uri) hint.text = "Считаю размеры частей… ${(f * 100).toInt()}%" } }
+                    s.video.uri == uri
+                }
             }
             s.ui.post {
                 scanning = false

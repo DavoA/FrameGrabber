@@ -87,7 +87,18 @@ object TgPublish {
     fun cancel() { cancelled = true; stage = "Отменяю…"; changed() }
 
     private fun changed() = main.post { listeners.forEach { it() }; TgPublishService.update() }
-    private fun step(text: String, f: Float) { stage = text; fraction = f.coerceIn(0f, 1f); changed() }
+    /**
+     * Cutting calls this for every frame (thousands a second): the screens get it at most 4 times
+     * a second — otherwise the app lags while a video is being cut.
+     */
+    @Volatile private var lastChanged = 0L
+    private fun step(text: String, f: Float) {
+        stage = text; fraction = f.coerceIn(0f, 1f)
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastChanged < 250) return
+        lastChanged = now
+        changed()
+    }
 
     /** The whole job (background thread). */
     internal fun run(ctx: Context) {
@@ -580,7 +591,11 @@ class TgPublishService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { TgPublish.cancel(); return START_NOT_STICKY }
         startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        Thread({ TgPublish.run(applicationContext) }, "tg-publish").start()
+        Thread({
+            // below the screen: cutting / copying a big video shouldn't make the app lag
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            TgPublish.run(applicationContext)
+        }, "tg-publish").start()
         return START_NOT_STICKY
     }
 
