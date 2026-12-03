@@ -53,6 +53,8 @@ class QueueActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var status: LinearLayout
     private lateinit var historyBox: LinearLayout
+    private lateinit var draftsBox: LinearLayout
+    private val openDrafts = HashSet<String>()
     private var historyOpen = false
     private lateinit var listBox: LinearLayout
     private lateinit var btnNext: Button
@@ -108,6 +110,8 @@ class QueueActivity : Activity() {
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding((14 * d).toInt(), 0, (14 * d).toInt(), (20 * d).toInt()) }
         status = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(status)
+        draftsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(draftsBox)
         historyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(historyBox)
         body.addView(TextView(this).apply {
@@ -132,6 +136,7 @@ class QueueActivity : Activity() {
         PostQueue.listeners += onQueue
         TgPublish.listeners += onQueue
         buildStatus()
+        buildDrafts()
         buildHistory()
         updateNext()
         load()
@@ -253,6 +258,96 @@ class QueueActivity : Activity() {
         status.addView(card)
     }
 
+    // ================================================================ «Черновики»: saved queues, as many as wanted
+
+    private fun saveDraft(items: List<PostQueue.Item>, prefix: String) {
+        val def = "$prefix · " + dayFmt.format(java.util.Date())
+        val edit = android.widget.EditText(this).apply {
+            setText(def); selectAll(); setTextColor(tc(R.color.text)); setSingleLine()
+        }
+        val box = LinearLayout(this).apply { setPadding((22 * d).toInt(), (8 * d).toInt(), (22 * d).toInt(), 0); addView(edit, LinearLayout.LayoutParams(-1, -2)) }
+        AlertDialog.Builder(this, R.style.DialogTheme)
+            .setTitle("Название черновика")
+            .setView(box)
+            .setPositiveButton("Сохранить") { _, _ ->
+                com.dave.framegrabber.tgclient.QueueDrafts.save(this, edit.text.toString().trim().ifEmpty { def }, items)
+                buildDrafts()
+                toast("Черновик сохранён — запустишь кнопкой «▶ Запустить»")
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun buildDrafts() {
+        draftsBox.removeAllViews()
+        val drafts = com.dave.framegrabber.tgclient.QueueDrafts.list(this)
+        if (drafts.isEmpty()) return
+        draftsBox.addView(TextView(this).apply {
+            text = "Черновики очереди (${drafts.size})"
+            textSize = 15f; setTextColor(tc(R.color.text)); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding((4 * d).toInt(), (14 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
+        })
+        drafts.forEach { dr ->
+            val card = LinearLayout(this, null, 0, R.style.Card)
+            val open = dr.id in openDrafts
+            card.addView(TextView(this, null, 0, R.style.CardTitle).apply {
+                text = (if (open) "▾ " else "▸ ") + dr.name
+                setOnClickListener { if (!openDrafts.remove(dr.id)) openDrafts += dr.id; buildDrafts() }
+            })
+            card.addView(TextView(this).apply {
+                text = "Постов: ${dr.items.size} · сохранён ${dayFmt.format(java.util.Date(dr.created))}"
+                textSize = 12f; setTextColor(tc(R.color.textDim))
+            })
+            if (open) dr.items.forEachIndexed { k, it ->
+                val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, (6 * d).toInt(), 0, (4 * d).toInt()) }
+                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(TextView(this).apply { text = "${k + 1}. " + it.title.ifBlank { it.videoName }; textSize = 14f; setTextColor(tc(R.color.text)); maxLines = 2 })
+                if (it.video != null) col.addView(TextView(this).apply {
+                    val on = it.fresh
+                    text = if (on) "🔁 Свежая копия видео: ВКЛ" else "🔁 Свежая копия видео: ВЫКЛ"
+                    textSize = 12f
+                    setTextColor(if (on) android.graphics.Color.WHITE else tc(R.color.text))
+                    background = GradientDrawable().apply { cornerRadius = 14 * d; if (on) setColor(tc(R.color.accent)) else setStroke((1.2f * d).toInt(), tc(R.color.accent)) }
+                    setPadding((10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt(), (4 * d).toInt())
+                    setOnClickListener { _ -> it.fresh = !on; com.dave.framegrabber.tgclient.QueueDrafts.update(this@QueueActivity, dr); buildDrafts() }
+                }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = (4 * d).toInt() })
+                else col.addView(TextView(this).apply { text = "только фото"; textSize = 12f; setTextColor(tc(R.color.textDim)) })
+                row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(TextView(this).apply {
+                    text = "✕"; textSize = 15f; setTextColor(tc(R.color.textDim)); gravity = Gravity.CENTER
+                    contentDescription = "Убрать из черновика"
+                    setOnClickListener { _ ->
+                        dr.items.remove(it)
+                        if (dr.items.isEmpty()) com.dave.framegrabber.tgclient.QueueDrafts.delete(this@QueueActivity, dr.id)
+                        else com.dave.framegrabber.tgclient.QueueDrafts.update(this@QueueActivity, dr)
+                        buildDrafts()
+                    }
+                }, LinearLayout.LayoutParams((36 * d).toInt(), (36 * d).toInt()))
+                card.addView(row)
+            }
+            val btns = LinearLayout(this).apply { setPadding(0, (8 * d).toInt(), 0, 0) }
+            btns.addView(Button(this, null, 0, R.style.BtnPrimary).apply {
+                text = "▶ Запустить"; gravity = Gravity.CENTER; maxLines = 1
+                setOnClickListener {
+                    if (Tg.state != Tg.State.READY) toast("Telegram подключается — очередь начнётся сама, как только сможет")
+                    if (PostQueue.active(this@QueueActivity)) toast("Посты черновика встали в конец текущей очереди")
+                    com.dave.framegrabber.tgclient.QueueDrafts.launch(this@QueueActivity, dr)
+                    buildDrafts(); buildStatus()
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1.4f))
+            btns.addView(Button(this, null, 0, R.style.BtnSecondary).apply {
+                text = "Удалить"; gravity = Gravity.CENTER; maxLines = 1
+                setOnClickListener {
+                    AlertDialog.Builder(this@QueueActivity, R.style.DialogTheme).setMessage("Удалить черновик «${dr.name}»?")
+                        .setPositiveButton("Удалить") { _, _ -> com.dave.framegrabber.tgclient.QueueDrafts.delete(this@QueueActivity, dr.id); buildDrafts() }
+                        .setNegativeButton("Нет", null).show()
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = (6 * d).toInt() })
+            card.addView(btns)
+            draftsBox.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * d).toInt() })
+        }
+    }
+
     // ================================================================ «История»: earlier posts, again
 
     private val dayFmt = java.text.SimpleDateFormat("d MMM, HH:mm", java.util.Locale("ru"))
@@ -360,7 +455,7 @@ class QueueActivity : Activity() {
             .setTitle("Повторить: ${items.size}" + if (items.size == 1) " пост" else " постов")
             .setMessage((note?.let { "$it\n\n" } ?: "") + "Видео уйдёт свежей копией (новый файл), чтобы Telegram точно его принял.")
             .setPositiveButton("▶ Сейчас") { _, _ -> PostQueue.add(this, items, start = true); buildStatus(); toast("Поставлено в очередь") }
-            .setNeutralButton("💾 На потом") { _, _ -> PostQueue.add(this, items, start = false); buildStatus(); toast("Сохранено в очереди") }
+            .setNeutralButton("💾 В черновик") { _, _ -> saveDraft(items, "Повтор") }
             .setNegativeButton("Отмена", null).show()
     }
 
@@ -614,15 +709,15 @@ class QueueActivity : Activity() {
         // now, or saved for later (one button «▶ Начать» here)
         AlertDialog.Builder(this, R.style.DialogTheme)
             .setTitle("Постов: $n")
-            .setItems(arrayOf("▶ Начать заливку сейчас", "💾 Сохранить — начну позже")) { _, w ->
-                val now = w == 0
-                PostQueue.add(this, items, start = now)
-                buildStatus()
-                AlertDialog.Builder(this, R.style.DialogTheme)
-                    .setTitle(if (now) "Очередь запущена ✓" else "Очередь сохранена ✓")
-                    .setMessage(if (now) "Они уйдут в канал по очереди, сразу один за другим. Прогресс — здесь, внизу ленты и в уведомлении; приложение можно закрыть."
-                        else "Когда будешь готов — открой «Очередь постов» (кнопка в ленте) и нажми «▶ Начать очередь». Сохранённое не пропадёт и после перезапуска.")
-                    .setPositiveButton("OK", null).show()
+            .setItems(arrayOf("▶ Начать заливку сейчас", "💾 Сохранить как черновик")) { _, w ->
+                if (w == 0) {
+                    PostQueue.add(this, items, start = true)
+                    buildStatus()
+                    AlertDialog.Builder(this, R.style.DialogTheme)
+                        .setTitle("Очередь запущена ✓")
+                        .setMessage("Они уйдут в канал по очереди, сразу один за другим. Прогресс — здесь, внизу ленты и в уведомлении; приложение можно закрыть.")
+                        .setPositiveButton("OK", null).show()
+                } else saveDraft(items, "Черновик")
             }
             .setCancelable(false)
             .show()
