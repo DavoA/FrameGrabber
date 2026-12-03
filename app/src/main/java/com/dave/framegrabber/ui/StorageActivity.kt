@@ -136,6 +136,10 @@ class StorageActivity : Activity() {
             Projects.list(this).filter { it.id != open }.map { p ->
                 Entry("${p.name} · кадров ${p.frames}", sizeOf(Projects.dir(this, p.id)), p.updated, Deleter.Project(p.id))
             })
+        // «История» of posts (photos kept for «Повторить»)
+        val hist = com.dave.framegrabber.tgclient.PostHistory.dir(this)
+        out += Group("История постов", "↻", "Фото прошлых постов — для «Повторить» на экране очереди",
+            listOf(Entry("Все посты истории", sizeOf(hist), hist.lastModified(), Deleter.Files(hist))).filter { it.size > 0 })
         // caches
         val caches = listOfNotNull(cacheDir, externalCacheDir, File(getExternalFilesDir(null), "upload"), File(getExternalFilesDir(null), "export"), File(filesDir, "torrents/magnet"))
             .filter { it.exists() }.map { Entry("Кэш: " + it.name, sizeOf(it), 0, Deleter.Files(it)) }

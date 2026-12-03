@@ -231,7 +231,8 @@ object PostQueue {
         }
         n.state = State.SENDING
         changed(ctx)
-        TgPublish.start(ctx, TgPublish.Request(channel, photos, n.caption, n.video?.let(Uri::parse), n.videoName, 0, fresh = n.fresh))
+        TgPublish.start(ctx, TgPublish.Request(channel, photos, n.caption, n.video?.let(Uri::parse), n.videoName, 0, fresh = n.fresh,
+            historyBatch = n.id.substringBefore('_'), historyTitle = n.title))
     }
 
     private var lastReport = ""

@@ -52,6 +52,8 @@ class QueueActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var status: LinearLayout
+    private lateinit var historyBox: LinearLayout
+    private var historyOpen = false
     private lateinit var listBox: LinearLayout
     private lateinit var btnNext: Button
     private lateinit var bottom: View
@@ -63,7 +65,7 @@ class QueueActivity : Activity() {
     private var step = -1
 
     private val onQueue: () -> Unit = { ui.removeCallbacks(redrawStatus); ui.postDelayed(redrawStatus, 300) }
-    private val redrawStatus = Runnable { if (!isDestroyed) buildStatus() }
+    private val redrawStatus = Runnable { if (!isDestroyed) { buildStatus(); if (!TgPublish.running) buildHistory() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,6 +95,8 @@ class QueueActivity : Activity() {
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding((14 * d).toInt(), 0, (14 * d).toInt(), (20 * d).toInt()) }
         status = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(status)
+        historyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(historyBox)
         body.addView(TextView(this).apply {
             text = "Выбери видео в том порядке, в котором их заливать. Потом для каждого откроется страница поста: кадры, студия, модели, теги. Посты уйдут в канал сразу, один за другим; большие видео разрежутся на части."
             textSize = 13f; setTextColor(tc(R.color.textDim)); setLineSpacing(0f, 1.1f)
@@ -115,6 +119,7 @@ class QueueActivity : Activity() {
         PostQueue.listeners += onQueue
         TgPublish.listeners += onQueue
         buildStatus()
+        buildHistory()
         updateNext()
         load()
     }
@@ -220,6 +225,117 @@ class QueueActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = (6 * d).toInt() })
         card.addView(btns)
         status.addView(card)
+    }
+
+    // ================================================================ «История»: earlier posts, again
+
+    private val dayFmt = java.text.SimpleDateFormat("d MMM, HH:mm", java.util.Locale("ru"))
+
+    private fun buildHistory() {
+        historyBox.removeAllViews()
+        val all = com.dave.framegrabber.tgclient.PostHistory.list(this)
+        if (all.isEmpty()) return
+        val batches = all.groupBy { it.batch }.values.toList()   // newest first (the list is)
+        historyBox.addView(TextView(this).apply {
+            text = (if (historyOpen) "▾ " else "▸ ") + "История — прошлые посты и очереди (${all.size})"
+            textSize = 15f; setTextColor(tc(R.color.text)); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding((4 * d).toInt(), (14 * d).toInt(), (4 * d).toInt(), (6 * d).toInt())
+            setOnClickListener { historyOpen = !historyOpen; buildHistory() }
+        })
+        if (!historyOpen) return
+        batches.forEach { b ->
+            val card = LinearLayout(this, null, 0, R.style.Card)
+            val okN = b.count { it.ok }
+            card.addView(TextView(this, null, 0, R.style.CardTitle).apply {
+                text = dayFmt.format(java.util.Date(b.last().time)) + " · " + (if (b.size == 1) "пост" else "очередь: ${b.size}") +
+                    (if (okN < b.size) " · не ушло: ${b.size - okN}" else "")
+            })
+            b.reversed().forEach { e ->   // in the order they went
+                val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, (5 * d).toInt(), 0, (5 * d).toInt()) }
+                row.addView(TextView(this).apply {
+                    text = if (e.ok) "✓" else "✕"; textSize = 15f; gravity = Gravity.CENTER
+                    setTextColor(tc(if (e.ok) R.color.accent else R.color.danger))
+                }, LinearLayout.LayoutParams((26 * d).toInt(), -2))
+                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(TextView(this).apply { text = e.title; textSize = 14f; setTextColor(tc(R.color.text)); maxLines = 2 })
+                col.addView(TextView(this).apply {
+                    text = (if (e.video != null) "фото + видео" else "только фото") + (e.error?.let { " · $it" } ?: "")
+                    textSize = 11.5f; setTextColor(tc(R.color.textDim)); maxLines = 2
+                })
+                row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(TextView(this).apply {
+                    text = "↻"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(tc(R.color.accent))
+                    contentDescription = "Повторить"
+                    setOnClickListener { redoMenu(e) }
+                }, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()))
+                card.addView(row)
+            }
+            if (b.size > 1) card.addView(Button(this, null, 0, R.style.BtnSecondary).apply {
+                text = "↻ Повторить всю очередь (${b.size})"; gravity = Gravity.CENTER
+                setOnClickListener { redo(b.reversed()) }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (6 * d).toInt() })
+            historyBox.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * d).toInt() })
+        }
+        historyBox.addView(TextView(this).apply {
+            text = "Очистить историю"; textSize = 13f; setTextColor(tc(R.color.textDim)); gravity = Gravity.CENTER
+            setPadding(0, (12 * d).toInt(), 0, (4 * d).toInt())
+            setOnClickListener {
+                AlertDialog.Builder(this@QueueActivity, R.style.DialogTheme).setMessage("Удалить всю историю постов (сохранённые фото)? В канале ничего не изменится.")
+                    .setPositiveButton("Удалить") { _, _ -> com.dave.framegrabber.tgclient.PostHistory.clear(this@QueueActivity); buildHistory() }
+                    .setNegativeButton("Нет", null).show()
+            }
+        })
+    }
+
+    private fun redoMenu(e: com.dave.framegrabber.tgclient.PostHistory.Entry) {
+        AlertDialog.Builder(this, R.style.DialogTheme)
+            .setTitle(e.title)
+            .setItems(arrayOf("↻ Повторить как было", "✏ Изменить и повторить", "Убрать из истории")) { _, w ->
+                when (w) {
+                    0 -> redo(listOf(e))
+                    1 -> redoEdit(e)
+                    else -> { com.dave.framegrabber.tgclient.PostHistory.remove(this, setOf(e.id)); buildHistory() }
+                }
+            }.show()
+    }
+
+    private fun videoOk(u: String?): Boolean = u != null && runCatching {
+        contentResolver.openAssetFileDescriptor(Uri.parse(u), "r")?.use { true } ?: false
+    }.getOrDefault(false)
+
+    /** Back into the queue as new posts (the video as a fresh copy, so Telegram takes it for new). */
+    private fun redo(entries: List<com.dave.framegrabber.tgclient.PostHistory.Entry>) {
+        val stamp = System.currentTimeMillis().toString(36)
+        val lost = entries.count { it.video != null && !videoOk(it.video) }
+        val items = entries.mapIndexedNotNull { k, e ->
+            if (e.photos.none { File(it).exists() }) return@mapIndexedNotNull null
+            PostQueue.Item(id = "${stamp}_r$k", title = e.title, videoName = e.videoName, photos = e.photos.filter { File(it).exists() },
+                caption = e.caption, video = e.video?.takeIf { videoOk(it) }, fresh = true)
+        }
+        if (items.isEmpty()) { toast("Фото этих постов не сохранились"); return }
+        askStart(items, if (lost > 0) "Видео не найдено на телефоне у постов: $lost — они уйдут только с фото." else null)
+    }
+
+    private var redoEntry: com.dave.framegrabber.tgclient.PostHistory.Entry? = null
+
+    private fun redoEdit(e: com.dave.framegrabber.tgclient.PostHistory.Entry) {
+        val photos = e.photos.filter { File(it).exists() }
+        if (photos.isEmpty()) { toast("Фото этого поста не сохранились"); return }
+        redoEntry = e
+        val (st, ms, tg) = PostActivity.parseCaption(e.caption)
+        val vUri = e.video?.takeIf { videoOk(it) }?.let(Uri::parse)
+        @Suppress("DEPRECATION")
+        startActivityForResult(PostActivity.queueIntent(this, photos, photos.map { 0L }, e.videoName, "", vUri, 1, 1,
+            intArrayOf(1), true, PostActivity.Companion.Prefill(st, ms, tg, photos, vUri != null)), REQ_REDO)
+    }
+
+    private fun askStart(items: List<PostQueue.Item>, note: String?) {
+        AlertDialog.Builder(this, R.style.DialogTheme)
+            .setTitle("Повторить: ${items.size}" + if (items.size == 1) " пост" else " постов")
+            .setMessage((note?.let { "$it\n\n" } ?: "") + "Видео уйдёт свежей копией (новый файл), чтобы Telegram точно его принял.")
+            .setPositiveButton("▶ Сейчас") { _, _ -> PostQueue.add(this, items, start = true); buildStatus(); toast("Поставлено в очередь") }
+            .setNeutralButton("💾 На потом") { _, _ -> PostQueue.add(this, items, start = false); buildStatus(); toast("Сохранено в очереди") }
+            .setNegativeButton("Отмена", null).show()
     }
 
     // ================================================================ videos with frames
@@ -378,6 +494,18 @@ class QueueActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_REDO) {
+            val e = redoEntry ?: return
+            redoEntry = null
+            if (resultCode != RESULT_OK || data == null) return
+            val files = data.getStringArrayListExtra(PostActivity.RES_FILES).orEmpty()
+            if (files.isEmpty()) return
+            askStart(listOf(PostQueue.Item(
+                id = System.currentTimeMillis().toString(36) + "_e", title = data.getStringExtra(PostActivity.RES_TITLE) ?: e.title,
+                videoName = e.videoName, photos = files, caption = data.getStringExtra(PostActivity.RES_TEXT) ?: e.caption,
+                video = if (data.getBooleanExtra(PostActivity.RES_VIDEO, false)) e.video else null, fresh = true)), null)
+            return
+        }
         if (requestCode != REQ_POST || step < 0 || step >= drafts.size) return
         val dr = drafts[step]
         if (data != null) {
@@ -474,5 +602,5 @@ class QueueActivity : Activity() {
             .show()
     }
 
-    companion object { private const val REQ_POST = 41 }
+    companion object { private const val REQ_POST = 41; private const val REQ_REDO = 42 }
 }

@@ -45,6 +45,9 @@ object TgPublish {
         val sendAt: Int,                  // unix time, 0 = now
         /** «Свежая копия»: the video is repacked into a new file (other bytes, other name) first. */
         val fresh: Boolean = false,
+        /** For «История»: posts of one queue share the batch; null = a single post. */
+        val historyBatch: String? = null,
+        val historyTitle: String = "",
     )
 
     @Volatile var running = false; private set
@@ -398,6 +401,10 @@ object TgPublish {
         } finally {
             waitingNet = false
             runCatching { Net.holdOff(false) }
+            // «История»: kept for «Повторить» (not when stopped on purpose)
+            if (error != "Отменено") runCatching {
+                PostHistory.record(ctx, r.historyBatch, r.historyTitle, r.caption, r.photos, r.video?.toString(), r.videoName, error == null, error)
+            }
             openFds.forEach { runCatching { it.close() } }
             tmp.deleteRecursively()
             running = false
