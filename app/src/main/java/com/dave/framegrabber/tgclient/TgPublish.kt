@@ -216,6 +216,8 @@ object TgPublish {
             /** Video message → which video (part) it carries and its file. */
             val videoMsg = ConcurrentHashMap<Long, Int>()
             val videoFileOf = ConcurrentHashMap<Long, Int>()
+            /** Files Telegram reported as fully uploaded during this post. */
+            val completedFiles = ConcurrentHashMap.newKeySet<Int>()
             val uploaded = ConcurrentHashMap<Int, Long>()
             var failure: String? = null
             val allSent = CountDownLatch(1)
@@ -232,6 +234,7 @@ object TgPublish {
                     is TdApi.UpdateFile -> if (sizes.containsKey(u.file.id)) {
                         if ((uploaded[u.file.id] ?: -1L) != u.file.remote.uploadedSize) lastProgress = System.currentTimeMillis()
                         uploaded[u.file.id] = if (u.file.remote.isUploadingCompleted) sizes[u.file.id] ?: 0 else u.file.remote.uploadedSize
+                        if (u.file.remote.isUploadingCompleted) completedFiles += u.file.id
                         // shown by tick(): Telegram reports only the finished beginning of a file
                         // (parts go in parallel), so its number jumps by tens of MB
                     }
@@ -309,6 +312,7 @@ object TgPublish {
                 var diag = ""
                 var lastDiag = 0L
                 var retried = false
+                var processingSince = 0L
                 /**
                  * The video doesn't move: Telegram may hold on to this file from an earlier try
                  * (it thinks it's uploaded, but the message never goes). Once: the stuck video
@@ -377,6 +381,22 @@ object TgPublish {
                         step("Сеть есть — продолжаю заливку…", fraction)
                     }
                     tick()
+                    // every waiting video is fully uploaded: Telegram is processing it on its side —
+                    // for a 2 GB part that can take minutes. Not stuck: no retry, just wait.
+                    val pendingVideo = videoMsg.keys.filter { it in waiting }
+                    val nowMs = System.currentTimeMillis()
+                    if (pendingVideo.isNotEmpty() && pendingVideo.all { id -> videoFileOf[id]?.let { it in completedFiles } == true }) {
+                        if (processingSince == 0L) processingSince = nowMs
+                        lastProgress = nowMs
+                        val mins = (nowMs - processingSince) / 60000
+                        step("Видео загружено ✓ — Telegram его обрабатывает" + (if (mins > 0) " ($mins мин)" else "") +
+                            ".\nДля больших частей это бывает несколько минут, ничего делать не нужно.", 0.99f)
+                        if (nowMs - processingSince > PROCESS_MAX_MS) {
+                            dropPost()
+                            throw IllegalStateException("Telegram ${PROCESS_MAX_MS / 60000} минут не принимал загруженное видео — пост убран, попробуй ещё раз (лучше со свежей копией)")
+                        }
+                        continue
+                    } else processingSince = 0L
                     val idle = System.currentTimeMillis() - lastProgress
                     // nothing moves: ask Telegram what it is doing with the video, show it
                     if (idle > 40_000 && System.currentTimeMillis() - lastDiag > 10_000 && videoFiles.isNotEmpty()) {
@@ -436,6 +456,8 @@ object TgPublish {
     private const val STALL_MS = 5 * 60_000L
     /** No byte for this long while a video waits: it is sent again once from a fresh copy. */
     private const val RETRY_MS = 45_000L
+    /** Fully uploaded but not accepted by Telegram for this long: given up. */
+    private const val PROCESS_MAX_MS = 40 * 60_000L
 
     /**
      * Messages still «sending» or failed — in this channel and in the other chats too (Telegram
