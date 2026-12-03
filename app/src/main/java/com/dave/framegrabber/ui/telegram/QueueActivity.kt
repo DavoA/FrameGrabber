@@ -134,10 +134,15 @@ class QueueActivity : Activity() {
         if (items.isEmpty()) return
         val card = LinearLayout(this, null, 0, R.style.Card)
         val active = PostQueue.active(this)
+        val held = PostQueue.held(this)
         val failed = items.count { it.state == PostQueue.State.FAILED }
         val done = items.count { it.state == PostQueue.State.DONE }
+        val waitingN = items.count { it.state == PostQueue.State.WAITING }
+        val sending = items.any { it.state == PostQueue.State.SENDING }
         card.addView(TextView(this, null, 0, R.style.CardTitle).apply {
             text = when {
+                held && waitingN > 0 && !sending -> if (done + failed == 0) "Сохранена, ждёт запуска: $waitingN" else "На паузе: ждут $waitingN"
+                held && sending -> "Пауза после текущего поста"
                 active -> "Заливается: ${done + failed} из ${items.size} готово"
                 failed > 0 -> "Готово: ушло $done из ${items.size}"
                 else -> "Готово: все ${items.size} в канале ✓"
@@ -146,7 +151,7 @@ class QueueActivity : Activity() {
         items.forEachIndexed { i, it ->
             val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, (6 * d).toInt(), 0, (6 * d).toInt()) }
             val (icon, color) = when (it.state) {
-                PostQueue.State.WAITING -> "⏳" to R.color.textDim
+                PostQueue.State.WAITING -> (if (held) "⏸" else "⏳") to R.color.textDim
                 PostQueue.State.SENDING -> "⬆" to R.color.accent
                 PostQueue.State.DONE -> "✓" to R.color.accent
                 PostQueue.State.FAILED -> "✕" to R.color.danger
@@ -158,7 +163,7 @@ class QueueActivity : Activity() {
                 text = "${i + 1}. " + it.title.ifBlank { it.videoName }; textSize = 14f; setTextColor(tc(R.color.text)); maxLines = 2
             })
             val sub = when (it.state) {
-                PostQueue.State.WAITING -> "ждёт очереди"
+                PostQueue.State.WAITING -> if (held) "ждёт запуска" else "ждёт очереди"
                 PostQueue.State.SENDING -> if (TgPublish.running) TgPublish.stage else "начинаю…"
                 PostQueue.State.DONE -> it.result ?: "в канале"
                 PostQueue.State.FAILED -> "не ушёл: " + (it.error ?: "ошибка")
@@ -181,7 +186,18 @@ class QueueActivity : Activity() {
         fun btn(t: String, f: () -> Unit) = Button(this, null, 0, R.style.BtnSecondary).apply {
             text = t; gravity = Gravity.CENTER; maxLines = 1; setOnClickListener { f() }
         }
-        if (active) btns.addView(btn("Остановить очередь") {
+        // the one button: start a saved queue / go on after a pause; or pause a running one
+        if (held && waitingN > 0) {
+            card.addView(Button(this, null, 0, R.style.BtnPrimary).apply {
+                text = if (done + failed == 0) "▶ Начать очередь" else "▶ Продолжить"; gravity = Gravity.CENTER
+                setOnClickListener {
+                    if (Tg.state != Tg.State.READY) toast("Telegram подключается — очередь начнётся сама, как только сможет")
+                    PostQueue.hold(this@QueueActivity, false); buildStatus()
+                }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (10 * d).toInt() })
+        } else if (active) btns.addView(btn("⏸ Пауза") { PostQueue.hold(this, true); buildStatus() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = (6 * d).toInt() })
+        if (active) btns.addView(btn(if (held && !sending) "Удалить очередь" else "Остановить очередь") {
             AlertDialog.Builder(this, R.style.DialogTheme)
                 .setMessage("Остановить? Пост, который сейчас заливается, отменится (то, что из него уже ушло, удалится), остальные уберутся из очереди.")
                 .setPositiveButton("Остановить") { _, _ -> PostQueue.stopAll(this); buildStatus() }
@@ -428,13 +444,23 @@ class QueueActivity : Activity() {
             }
         }
         val n = items.size
-        PostQueue.add(this, items)
         drafts.clear(); picked.clear()
-        buildList(); updateNext(); buildStatus()
+        buildList(); updateNext()
+        // now, or saved for later (one button «▶ Начать» here)
         AlertDialog.Builder(this, R.style.DialogTheme)
-            .setTitle("Очередь запущена ✓")
-            .setMessage("Постов: $n. Они уйдут в канал по очереди, сразу один за другим. Прогресс — здесь, внизу ленты и в уведомлении; приложение можно закрыть.")
-            .setPositiveButton("OK", null).show()
+            .setTitle("Постов: $n")
+            .setItems(arrayOf("▶ Начать заливку сейчас", "💾 Сохранить — начну позже")) { _, w ->
+                val now = w == 0
+                PostQueue.add(this, items, start = now)
+                buildStatus()
+                AlertDialog.Builder(this, R.style.DialogTheme)
+                    .setTitle(if (now) "Очередь запущена ✓" else "Очередь сохранена ✓")
+                    .setMessage(if (now) "Они уйдут в канал по очереди, сразу один за другим. Прогресс — здесь, внизу ленты и в уведомлении; приложение можно закрыть."
+                        else "Когда будешь готов — открой «Очередь постов» (кнопка в ленте) и нажми «▶ Начать очередь». Сохранённое не пропадёт и после перезапуска.")
+                    .setPositiveButton("OK", null).show()
+            }
+            .setCancelable(false)
+            .show()
     }
 
     companion object { private const val REQ_POST = 41 }

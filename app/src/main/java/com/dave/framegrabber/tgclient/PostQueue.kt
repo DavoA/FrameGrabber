@@ -87,6 +87,17 @@ object PostQueue {
 
     // ---------------------------------------------------------------- what the screens show
 
+    // ---------------------------------------------------------------- saved for later / pause
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("postqueue", Context.MODE_PRIVATE)
+    /** «Сохранена на потом» / «Пауза»: nothing new starts until [hold] false (one button). */
+    fun held(ctx: Context) = prefs(ctx).getBoolean("held", false)
+    fun hold(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("held", on).apply()
+        main.post { listeners.forEach { it() } }
+        if (!on) { hook(ctx); if (Tg.state != Tg.State.READY) Tg.start(ctx.applicationContext); next(ctx) }
+    }
+
     fun active(ctx: Context) = items(ctx).any { it.state == State.WAITING || it.state == State.SENDING }
     fun current(ctx: Context) = items(ctx).firstOrNull { it.state == State.SENDING }
 
@@ -101,7 +112,7 @@ object PostQueue {
     // ---------------------------------------------------------------- changing it
 
     /** Adds composed posts to the end (photos copied now) and starts if idle. */
-    fun add(ctx: Context, posts: List<Item>) {
+    fun add(ctx: Context, posts: List<Item>, start: Boolean = true) {
         hook(ctx)
         val l = items(ctx)
         // a finished queue is cleared when a new one starts
@@ -117,6 +128,7 @@ object PostQueue {
             }
             l += Item(p.id, p.title, p.videoName, copies, p.caption, p.video)
         }
+        prefs(ctx).edit().putBoolean("held", !start).apply()
         changed(ctx)
         next(ctx)
     }
@@ -132,6 +144,7 @@ object PostQueue {
     /** Stops the queue: the post being sent is cancelled, the waiting ones are dropped. */
     fun stopAll(ctx: Context) {
         val l = items(ctx)
+        prefs(ctx).edit().putBoolean("held", false).apply()
         l.filter { it.state == State.WAITING }.forEach { l.remove(it); File(dir(ctx), it.id).deleteRecursively() }
         changed(ctx)
         if (current(ctx) != null && TgPublish.running) TgPublish.cancel()
@@ -195,6 +208,7 @@ object PostQueue {
     @Synchronized
     private fun next(ctx: Context, report: Boolean = false) {
         if (TgPublish.running) return
+        if (held(ctx)) return
         val l = items(ctx)
         if (l.any { it.state == State.SENDING }) return
         val n = l.firstOrNull { it.state == State.WAITING }
