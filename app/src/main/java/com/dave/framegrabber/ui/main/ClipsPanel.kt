@@ -268,8 +268,13 @@ class ClipsPanel(private val s: MainScreen) {
                     cell.setOnClickListener { open(item) }
                     cell.setOnLongClickListener {
                         AlertDialog.Builder(ctx).setTitle(item.name)
-                            .setItems(arrayOf("Отправить", "Удалить")) { _, w ->
-                                if (w == 0) ctx.shareUri(item.uri, item.mime) else confirmDelete(item)
+                            .setItems(if (item.isGif) arrayOf("В канал Telegram", "Отправить", "Удалить") else arrayOf("Отправить", "Удалить")) { _, w ->
+                                val k = if (item.isGif) w - 1 else w
+                                when (k) {
+                                    -1 -> toChannel(item)
+                                    0 -> ctx.shareUri(item.uri, item.mime)
+                                    else -> confirmDelete(item)
+                                }
                             }.show()
                         true
                     }
@@ -342,6 +347,7 @@ class ClipsPanel(private val s: MainScreen) {
             setOnClickListener { onClick() }
         }
         row.addView(box); row.addView(texts)
+        if (item.isGif) row.addView(iconButton(R.drawable.ic_send, R.color.accent, "В канал Telegram") { toChannel(item) })
         row.addView(iconButton(R.drawable.ic_share, R.color.accent, "Отправить") { ctx.shareUri(item.uri, item.mime) })
         row.addView(iconButton(R.drawable.ic_delete, R.color.danger, "Удалить") { confirmDelete(item) })
         row.setOnClickListener { open(item) }
@@ -366,6 +372,12 @@ class ClipsPanel(private val s: MainScreen) {
                 if (b != null) { into.setImageBitmap(b); into.alpha = 0f; into.anim().alpha(1f).setDuration(200).start() }
             }
         }
+    }
+
+    /** The GIF to the Telegram channel (through the account). */
+    private fun toChannel(item: Made.Item) {
+        if (!Made.exists(s.act, item)) { s.act.toast("Файл больше не найден"); return }
+        com.dave.framegrabber.tgclient.GifSend.start(s.act, item.uri, item.name, item.lengthUs)
     }
 
     /** Open in the phone's gallery / player. */
@@ -402,6 +414,7 @@ class ClipsPanel(private val s: MainScreen) {
             layoutParams = LinearLayout.LayoutParams((42 * d).toInt(), (42 * d).toInt()).apply { marginStart = (8 * d).toInt() }
             setOnClickListener { click() }
         }
+        bar.addView(btn(R.drawable.ic_send, "В канал Telegram") { toChannel(item) })
         bar.addView(btn(R.drawable.ic_share, "Отправить") { ctx.shareUri(item.uri, item.mime) })
         bar.addView(btn(R.drawable.ic_close, "Закрыть") { dlg.dismiss() })
         root.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
