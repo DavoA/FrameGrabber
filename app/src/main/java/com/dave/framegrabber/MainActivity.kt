@@ -256,6 +256,7 @@ class MainActivity : Activity() {
         when (requestCode) {
             REQ_TREE -> data.data?.let { screen.settings.onFolderPicked(it) }
             REQ_BACKUP -> data.data?.let { restoreBackup(it) }
+            com.dave.framegrabber.ui.main.SplitPanel.REQ_SPLIT_MANY -> screen.split.onManyPicked(data)
             REQ_TORRENT -> {
                 data.getStringExtra(com.dave.framegrabber.ui.site.TorrentActivity.EXTRA_OPEN_URL)?.let { screen.site.showWeb(it) }
                 data.getStringExtra(com.dave.framegrabber.ui.site.SavedActivity.EXTRA_SEARCH)?.let { screen.site.search(it) }

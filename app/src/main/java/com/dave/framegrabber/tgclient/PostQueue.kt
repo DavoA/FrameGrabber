@@ -36,6 +36,8 @@ object PostQueue {
         var state: State = State.WAITING,
         var error: String? = null,
         var result: String? = null,
+        /** «Свежая копия»: the video (whole or parts) goes as new files — for a post that got stuck. */
+        var fresh: Boolean = false,
     )
 
     private val main = Handler(Looper.getMainLooper())
@@ -62,6 +64,7 @@ object PostQueue {
                     o.optString("video").ifEmpty { null },
                     runCatching { State.valueOf(o.optString("state")) }.getOrDefault(State.WAITING),
                     o.optString("error").ifEmpty { null }, o.optString("result").ifEmpty { null },
+                    o.optBoolean("fresh", false),
                 )
             }
         }
@@ -77,7 +80,7 @@ object PostQueue {
         items(ctx).forEach { it ->
             a.put(JSONObject().put("id", it.id).put("title", it.title).put("vname", it.videoName)
                 .put("photos", JSONArray(it.photos)).put("caption", it.caption).put("video", it.video ?: "")
-                .put("state", it.state.name).put("error", it.error ?: "").put("result", it.result ?: ""))
+                .put("state", it.state.name).put("error", it.error ?: "").put("result", it.result ?: "").put("fresh", it.fresh))
         }
         val f = file(ctx); val tmp = File(f.path + ".tmp")
         tmp.writeText(a.toString()); tmp.renameTo(f)
@@ -126,7 +129,7 @@ object PostQueue {
                 val dst = File(d, "photo$i." + File(path).extension.ifEmpty { "jpg" })
                 File(path).copyTo(dst, overwrite = true); dst.path
             }
-            l += Item(p.id, p.title, p.videoName, copies, p.caption, p.video)
+            l += Item(p.id, p.title, p.videoName, copies, p.caption, p.video, fresh = p.fresh)
         }
         prefs(ctx).edit().putBoolean("held", !start).apply()
         changed(ctx)
@@ -156,9 +159,14 @@ object PostQueue {
         val failed = l.filter { it.state == State.FAILED }
         if (failed.isEmpty()) return
         l.removeAll(failed)
-        failed.forEach { it.state = State.WAITING; it.error = null; l += it }
+        // once more as new files: whatever Telegram remembers of the broken try can't hold it
+        failed.forEach { it.state = State.WAITING; it.error = null; it.fresh = true; l += it }
         changed(ctx)
         next(ctx)
+    }
+
+    fun setFresh(ctx: Context, id: String, on: Boolean) {
+        items(ctx).firstOrNull { it.id == id && it.state != State.SENDING }?.let { it.fresh = on; changed(ctx) }
     }
 
     /** Clears a finished queue (nothing waiting). */
@@ -223,7 +231,7 @@ object PostQueue {
         }
         n.state = State.SENDING
         changed(ctx)
-        TgPublish.start(ctx, TgPublish.Request(channel, photos, n.caption, n.video?.let(Uri::parse), n.videoName, 0))
+        TgPublish.start(ctx, TgPublish.Request(channel, photos, n.caption, n.video?.let(Uri::parse), n.videoName, 0, fresh = n.fresh))
     }
 
     private var lastReport = ""

@@ -41,8 +41,35 @@ object SplitState {
 
     internal var pending: SplitJob? = null
 
+    // ---- several videos one after another («Разделить несколько видео»)
+    class BatchItem(val uri: Uri, val name: String)
+    internal var batch: List<BatchItem> = emptyList()
+    internal var batchLimit = 0L
+    /** Which video of the batch (1…), how many; 0 = not a batch. */
+    var batchIndex = 0; var batchTotal = 0
+    var batchName = ""
+    /** Videos done / left as they were (already under the limit) / failed. */
+    var batchDone = 0
+    var batchSkipped = mutableListOf<String>()
+    var batchFailed = mutableListOf<String>()
+    /** Working out the parts of the current video (before cutting). */
+    @Volatile var planning = false
+
+    fun startBatch(ctx: Context, items: List<BatchItem>, limit: Long) {
+        pending = null
+        batch = items; batchLimit = limit
+        batchIndex = 0; batchTotal = items.size; batchName = ""; batchDone = 0
+        batchSkipped = mutableListOf(); batchFailed = mutableListOf(); planning = false
+        cancel.set(false)
+        running = true
+        part = 0; parts = 0; fraction = 0f
+        saved = mutableListOf(); error = null; droppedAudio = emptyList(); folder = ""
+        ctx.startForegroundService(Intent(ctx, SplitService::class.java))
+    }
+
     fun start(ctx: Context, job: SplitJob) {
         pending = job
+        batch = emptyList(); batchTotal = 0; batchIndex = 0
         cancel.set(false)
         running = true
         part = 0; parts = job.parts.size; fraction = 0f
@@ -86,17 +113,52 @@ class SplitService : Service() {
         if (intent?.action == ACTION_STOP) { SplitState.stop(); return START_NOT_STICKY }
         val job = SplitState.pending
         SplitState.pending = null
+        val batch = SplitState.batch
+        SplitState.batch = emptyList()
         val n = notification()
         if (Build.VERSION.SDK_INT >= 35) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
         else startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        if (job == null) { stopSelf(); return START_NOT_STICKY }
-        Thread({ run(job) }, "split").start()
+        if (job == null && batch.isEmpty()) { stopSelf(); return START_NOT_STICKY }
+        if (job != null) Thread({ run(job) }, "split").start()
+        else Thread({ runBatch(batch, SplitState.batchLimit) }, "split").start()
         return START_NOT_STICKY
     }
 
     private fun run(job: SplitJob) {
+        try { cut(job) } catch (e: Throwable) { SplitState.error = e.message ?: e.javaClass.simpleName } finally { done() }
+    }
+
+    /** Each video in turn: work out its parts (like the screen does), cut, next. */
+    private fun runBatch(items: List<SplitState.BatchItem>, limit: Long) {
         val st = SplitState
         try {
+            for ((i, it) in items.withIndex()) {
+                if (st.cancel.get()) break
+                st.batchIndex = i + 1; st.batchName = it.name
+                st.part = 0; st.parts = 0; st.fraction = 0f; st.planning = true
+                progress()
+                try {
+                    val size = runCatching { contentResolver.openAssetFileDescriptor(it.uri, "r")?.use { a -> a.length } }.getOrNull() ?: -1L
+                    val scan = SplitPlan.scan(this, it.uri, size) { f -> st.fraction = f; progress(); !st.cancel.get() }
+                    val plan = SplitPlan.auto(scan, limit)
+                    st.planning = false
+                    if (st.cancel.get()) break
+                    if (plan.parts.size < 2) { st.batchSkipped += it.name; continue }
+                    st.parts = plan.parts.size
+                    cut(SplitJob(it.uri, it.name, plan.parts))
+                    if (!st.cancel.get()) st.batchDone++
+                } catch (e: Throwable) {
+                    if (st.cancel.get()) break
+                    st.batchFailed += "${it.name}: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+            st.folder = Output.describe(this, Output.Kind.VIDEO)
+        } finally { st.planning = false; done() }
+    }
+
+    private fun cut(job: SplitJob) {
+        val st = SplitState
+        kotlin.run {
             val fmt = Exporters.clipFormat(this, job.uri)
             val total = job.parts.size
             for ((i, p) in job.parts.withIndex()) {
@@ -131,20 +193,27 @@ class SplitService : Service() {
                 res?.droppedAudio?.takeIf { it.isNotEmpty() }?.let { st.droppedAudio = it }
             }
             st.folder = Output.describe(this, Output.Kind.VIDEO) + "/" + job.videoName
-        } catch (e: Throwable) {
-            st.error = e.message ?: e.javaClass.simpleName
-        } finally {
+        }
+    }
+
+    private fun done() {
+        val st = SplitState
+        kotlin.run {
             st.running = false
             ui.post {
                 st.listener?.onFinished()
+                val batchText = if (st.batchTotal > 0) "Видео разделено: ${st.batchDone} из ${st.batchTotal}" +
+                    (if (st.batchSkipped.isNotEmpty()) " · уже меньше лимита: ${st.batchSkipped.size}" else "") +
+                    (if (st.batchFailed.isNotEmpty()) " · не вышло: ${st.batchFailed.size}" else "") else null
                 nm.notify(DONE_ID, Notification.Builder(this, CHANNEL)
                     .setSmallIcon(R.drawable.ic_split)
                     .setContentTitle(when {
                         st.error != null -> "Не получилось разделить"
                         st.cancel.get() -> "Разделение остановлено"
+                        batchText != null -> "Готово: ${st.saved.size} частей"
                         else -> "Готово: ${st.saved.size} частей"
                     })
-                    .setContentText(st.error ?: "Сохранено в ${st.folder}")
+                    .setContentText(st.error ?: batchText ?: "Сохранено в ${st.folder}")
                     .setContentIntent(openApp())
                     .setAutoCancel(true)
                     .build())
@@ -167,8 +236,9 @@ class SplitService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_split)
             .setContentTitle("Разделяю видео")
-            .setContentText(if (st.parts == 0) "Подготовка" else "Часть ${st.part} из ${st.parts} · $overall%")
-            .setProgress(100, overall, st.parts == 0)
+            .setContentText((if (st.batchTotal > 0) "Видео ${st.batchIndex} из ${st.batchTotal} · " else "") +
+                (if (st.planning) "считаю части ${(st.fraction * 100).toInt()}%" else if (st.parts == 0) "Подготовка" else "Часть ${st.part} из ${st.parts} · $overall%"))
+            .setProgress(100, overall, st.parts == 0 && !st.planning)
             .setOngoing(true)
             .setContentIntent(openApp())
             .addAction(Notification.Action.Builder(null, "Стоп",

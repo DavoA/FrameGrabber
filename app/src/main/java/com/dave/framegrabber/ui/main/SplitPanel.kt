@@ -78,6 +78,16 @@ class SplitPanel(private val s: MainScreen) {
         s.h<View>(R.id.btnSplitMinus).setOnClickListener { change(-1) }
         s.h<View>(R.id.btnSplitPlus).setOnClickListener { change(+1) }
         btn.setOnClickListener { if (SplitState.running) SplitState.stop() else start() }
+        // several videos: picked at once, cut one after another by the same «limit» setting
+        s.h<View>(R.id.btnSplitMany).setOnClickListener {
+            if (SplitState.running) { s.act.toast("Сейчас уже идёт разделение — дождись или останови"); return@setOnClickListener }
+            @Suppress("DEPRECATION")
+            s.act.startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                .setType("video/*")
+                .putExtra(android.content.Intent.EXTRA_MIME_TYPES, com.dave.framegrabber.MainActivity.VIDEO_MIME_TYPES)
+                .putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true), REQ_SPLIT_MANY)
+        }
         SplitState.listener = object : SplitState.Listener {
             override fun onProgress() = showRunning()
             override fun onFinished() = finished()
@@ -85,7 +95,32 @@ class SplitPanel(private val s: MainScreen) {
         if (SplitState.running) showRunning()
     }
 
+    companion object { const val REQ_SPLIT_MANY = 61 }
+
     private val limit get() = s.prefs.splitLimit
+
+    /** The videos picked for «Разделить несколько видео», in the order they were picked. */
+    fun onManyPicked(data: android.content.Intent) {
+        val uris = ArrayList<Uri>()
+        data.clipData?.let { c -> for (i in 0 until c.itemCount) uris += c.getItemAt(i).uri }
+        if (uris.isEmpty()) data.data?.let { uris += it }
+        if (uris.isEmpty()) return
+        val items = uris.map { u ->
+            runCatching { s.act.contentResolver.takePersistableUriPermission(u, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val name = runCatching {
+                s.act.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull()?.substringBeforeLast('.') ?: "video"
+            SplitState.BatchItem(u, name)
+        }
+        val total = items.sumOf { sizeOf(it.uri) }
+        AlertDialog.Builder(s.act)
+            .setTitle("Разделить видео: ${items.size}")
+            .setMessage("Каждое — на части до ${size(limit)} (как выбрано выше), по очереди, одно за другим. " +
+                "Видео меньше лимита пропускаются.\n\nВсего: ${size(total)} — столько места нужно для частей.\n\n" +
+                items.joinToString("\n") { "• " + it.name })
+            .setPositiveButton("Начать") { _, _ -> SplitState.startBatch(s.act, items, limit); showRunning() }
+            .setNegativeButton("Отмена", null).show()
+    }
 
     /** Another video was opened. */
     fun onVideoChanged() {
@@ -218,7 +253,9 @@ class SplitPanel(private val s: MainScreen) {
         progress.progress = (overall * 1000).toInt()
         btn.text = "Остановить"
         hint.setTextColor(s.act.tc(R.color.text))
-        hint.text = "Режу часть ${max(1, st.part)} из ${st.parts}… ${(overall * 100).toInt()}%\nМожно свернуть приложение — работа идёт в фоне."
+        val head = if (st.batchTotal > 0) "Видео ${max(1, st.batchIndex)} из ${st.batchTotal}: ${st.batchName}\n" else ""
+        hint.text = head + (if (st.planning) "Считаю части… ${(st.fraction * 100).toInt()}%"
+            else "Режу часть ${max(1, st.part)} из ${st.parts}… ${(overall * 100).toInt()}%") + "\nМожно свернуть приложение — работа идёт в фоне."
     }
 
     private fun finished() {
@@ -228,6 +265,13 @@ class SplitPanel(private val s: MainScreen) {
         when {
             st.error != null -> { hint.setTextColor(s.act.tc(R.color.danger)); hint.text = "Не получилось: ${st.error}" }
             st.cancel.get() -> { hint.setTextColor(s.act.tc(R.color.textDim)); hint.text = "Остановлено. Готово частей: ${st.saved.size}" }
+            st.batchTotal > 0 -> {
+                hint.setTextColor(s.act.tc(R.color.accent))
+                hint.text = "✓ Разделено видео: ${st.batchDone} из ${st.batchTotal} · частей: ${st.saved.size} (в ${st.folder})" +
+                    (if (st.batchSkipped.isNotEmpty()) "\nУже меньше лимита, не трогал: " + st.batchSkipped.joinToString(", ") else "") +
+                    (if (st.batchFailed.isNotEmpty()) "\nНе получилось: " + st.batchFailed.joinToString("; ") else "")
+                btn.bump()
+            }
             else -> {
                 hint.setTextColor(s.act.tc(R.color.accent))
                 hint.text = "✓ Готово: ${st.saved.size} частей в ${st.folder}" +

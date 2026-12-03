@@ -43,6 +43,8 @@ object TgPublish {
         val video: Uri?,                  // null = photos only
         val videoName: String,
         val sendAt: Int,                  // unix time, 0 = now
+        /** «Свежая копия»: the video is repacked into a new file (other bytes, other name) first. */
+        val fresh: Boolean = false,
     )
 
     @Volatile var running = false; private set
@@ -89,6 +91,8 @@ object TgPublish {
         val r = pending ?: run { running = false; changed(); return }
         pending = null
         val tmp = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "upload").apply { deleteRecursively(); mkdirs() }
+        /** Names of this try's files: never the same as an earlier try's. */
+        val stamp = System.currentTimeMillis().toString(36)
         val openFds = ArrayList<ParcelFileDescriptor>()
         try {
             if (Tg.state != Tg.State.READY) throw IllegalStateException("Сначала войди в Telegram во вкладке «Канал»")
@@ -114,15 +118,31 @@ object TgPublish {
             // photos: the same JPEGs the bot would send
             val photoFiles = r.photos.mapIndexed { i, f ->
                 step("Готовлю фото ${i + 1} из ${r.photos.size}…", 0.02f * i)
-                File(tmp, "photo$i.jpg").apply { writeBytes(PhotoPrep.jpeg(f)) }
+                File(tmp, "photo-$stamp-$i.jpg").apply { writeBytes(PhotoPrep.jpeg(f)) }
             }
 
             // video: as it is, or cut into parts that fit
             val videos = ArrayList<VidInfo>()
             if (r.video != null) {
                 val size = ctx.contentResolver.openAssetFileDescriptor(r.video, "r")?.use { it.length } ?: -1L
-                if (size in 1..limit) {
-                    videos += describe(ctx, r.video, pathOf(ctx, r.video, openFds, tmp, size), File(tmp, "thumb-${System.currentTimeMillis()}-0.jpg"))
+                if (size in 1..limit && r.fresh) {
+                    // a new file Telegram has never seen: repacked without re-encoding, own name
+                    val fmt = Exporters.clipFormat(ctx, r.video)
+                    val out = File(tmp, "FG-$stamp.${fmt.ext}")
+                    if (tmp.usableSpace < size + 200L * 1024 * 1024)
+                        throw IllegalStateException("Для свежей копии видео нужно ${mb(size)} свободного места, а есть ${mb(tmp.usableSpace)}")
+                    val durUs = runCatching {
+                        android.media.MediaMetadataRetriever().run {
+                            try { setDataSource(ctx, r.video); extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } finally { release() }
+                        }
+                    }.getOrDefault(0L) * 1000
+                    Exporters.clip(ctx, r.video, 0L, durUs + 2_000_000L, out) { f ->
+                        step("Делаю свежую копию видео… ${(f * 100).toInt()}%", 0.05f + 0.15f * f); !cancelled
+                    }
+                    if (cancelled) throw InterruptedException()
+                    videos += describe(ctx, Uri.fromFile(out), out.path, File(tmp, "thumb-$stamp-0.jpg"))
+                } else if (size in 1..limit) {
+                    videos += describe(ctx, r.video, pathOf(ctx, r.video, openFds, tmp, size), File(tmp, "thumb-$stamp-0.jpg"))
                 } else {
                     step("Считаю, как разделить видео…", 0.12f)
                     val sc = SplitPlan.scan(ctx, r.video, size) { f -> step("Считаю, как разделить видео… ${(f * 100).toInt()}%", 0.12f); !cancelled }
@@ -130,11 +150,13 @@ object TgPublish {
                     val fmt = Exporters.clipFormat(ctx, r.video)
                     plan.parts.forEachIndexed { i, p ->
                         if (cancelled) throw InterruptedException()
-                        val out = File(tmp, "part${i + 1}.${fmt.ext}")
+                        // a new name every time: with the same name Telegram may take it for the part
+                        // of an earlier (broken) try and never send it
+                        val out = File(tmp, "FG-$stamp-part${i + 1}.${fmt.ext}")
                         Exporters.clip(ctx, r.video, p.startAbs, p.endAbs - 1, out, absolute = true) { f ->
                             step("Режу на части: ${i + 1} из ${plan.parts.size} · ${(f * 100).toInt()}%", 0.15f); !cancelled
                         }
-                        videos += describe(ctx, Uri.fromFile(out), out.path, File(tmp, "thumb-${System.currentTimeMillis()}-${i + 1}.jpg"))
+                        videos += describe(ctx, Uri.fromFile(out), out.path, File(tmp, "thumb-$stamp-${i + 1}.jpg"))
                     }
                 }
             }

@@ -169,6 +169,17 @@ class QueueActivity : Activity() {
                 PostQueue.State.FAILED -> "не ушёл: " + (it.error ?: "ошибка")
             }
             col.addView(TextView(this).apply { text = sub; textSize = 12f; setTextColor(tc(if (it.state == PostQueue.State.FAILED) R.color.danger else R.color.textDim)) })
+            // «🔁 свежая копия»: the video goes as new files (for a post that got stuck)
+            if (it.video != null && it.state != PostQueue.State.DONE) col.addView(TextView(this).apply {
+                val on = it.fresh
+                text = (if (on) "🔁 Свежая копия видео: да" else "🔁 Свежая копия видео: нет")
+                textSize = 12f
+                setTextColor(tc(if (on) R.color.accent else R.color.textDim))
+                setPadding(0, (4 * d).toInt(), 0, (2 * d).toInt())
+                if (it.state != PostQueue.State.SENDING) setOnClickListener { _ ->
+                    PostQueue.setFresh(this@QueueActivity, it.id, !on); buildStatus()
+                }
+            })
             if (it.state == PostQueue.State.SENDING && TgPublish.running) col.addView(
                 ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                     max = 1000; progress = (TgPublish.fraction * 1000).toInt()
