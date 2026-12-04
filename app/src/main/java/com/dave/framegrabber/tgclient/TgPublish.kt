@@ -340,6 +340,7 @@ object TgPublish {
                         waiting.remove(id); videoMsg.remove(id)
                         videoFileOf.remove(id)?.let { f -> sizes.remove(f); uploaded.remove(f); videoFiles.remove(f) }
                     }
+                    val fresh = ArrayList<Pair<Int, String>>()
                     for ((_, i) in stuck) {
                         if (cancelled) throw InterruptedException()
                         val src = File(videos[i].path)
@@ -369,8 +370,16 @@ object TgPublish {
                                 }
                             }
                         }
-                        val m = Tg.call(TdApi.SendMessage(chat.id, null, null, opts, null, videoContent(i, copy.path, withThumb = false)), 120) as? TdApi.Message
-                            ?: throw IllegalStateException("Telegram не принял видео при повторной попытке")
+                        fresh += i to copy.path
+                    }
+                    // several parts again together (one album), like the first time
+                    val contents = fresh.map { (i, p) -> videoContent(i, p, withThumb = false) }
+                    val res = if (contents.size == 1)
+                        listOfNotNull(Tg.call(TdApi.SendMessage(chat.id, null, null, opts, null, contents[0]), 120) as? TdApi.Message)
+                    else (Tg.call(TdApi.SendMessageAlbum(chat.id, null, null, opts, contents.toTypedArray()), 120) as? TdApi.Messages)?.messages?.filterNotNull().orEmpty()
+                    if (res.size != contents.size) throw IllegalStateException("Telegram не принял видео при повторной попытке")
+                    res.forEachIndexed { k, m ->
+                        val i = fresh[k].first
                         waiting += m.id; videoMsg[m.id] = i
                         fileOf(m.content)?.let { f -> sizes[f.id] = maxOf(f.size, f.expectedSize, 1); videoFiles += f.id; videoFileOf[m.id] = f.id }
                     }
@@ -399,7 +408,9 @@ object TgPublish {
                     // for a 2 GB part that can take minutes. Not stuck: no retry, just wait.
                     val pendingVideo = videoMsg.keys.filter { it in waiting }
                     val nowMs = System.currentTimeMillis()
-                    if (pendingVideo.isNotEmpty() && pendingVideo.all { id -> videoFileOf[id]?.let { it in completedFiles } == true }) {
+                    // for an album Telegram takes a fully uploaded part in (minutes for ~2 GB) before
+                    // the next one goes on — so ANY waiting part being complete means: it is working
+                    if (pendingVideo.isNotEmpty() && pendingVideo.any { id -> videoFileOf[id]?.let { it in completedFiles } == true }) {
                         if (processingSince == 0L) processingSince = nowMs
                         lastProgress = nowMs
                         val mins = (nowMs - processingSince) / 60000
@@ -418,7 +429,8 @@ object TgPublish {
                         diag = videoFiles.joinToString("\n") { id -> describeFile(id) }
                         step("Видео стоит ${idle / 1000} с.\n$diag", fraction)
                     }
-                    if (!retried && idle > RETRY_MS && videoMsg.keys.any { it in waiting }) {
+                    val nothingYet = pendingVideo.isNotEmpty() && pendingVideo.all { id -> videoFileOf[id]?.let { (uploaded[it] ?: 0L) == 0L } ?: true }
+                    if (!retried && idle > RETRY_MS && nothingYet) {
                         retried = true
                         retryVideos()
                         continue
