@@ -602,11 +602,14 @@ class FeedTab(private val s: MainScreen) {
             upBar!!.isIndeterminate = false
             upBar!!.progress = (P.fraction * 1000).toInt()
             val pct = (P.fraction * 100).toInt()
-            upStage!!.text = if (P.bytesTotal > 0 && !P.waitingNet && !P.stage.startsWith("Видео стоит") && !P.stage.startsWith("Сеть есть")) {
+            // the plain «Загружаю…» stage gets the nicer line; any other (waiting, Telegram processing,
+            // retry…) is shown as it is
+            upStage!!.text = if (P.bytesTotal > 0 && !P.waitingNet && P.stage.startsWith("Загружаю")) {
                 val left = P.etaSec
                 "$pct% · ${mbs(P.bytesDone)} из ${mbs(P.bytesTotal)}" +
                     (if (P.speedBps >= 0) " · ↑ ${P.speedText(P.speedBps)}" else "") +
-                    (if (left >= 0) " · осталось ${eta(left)}" else " · считаю, сколько осталось…")
+                    (if (left >= 0) " · осталось ${eta(left)}" else " · считаю, сколько осталось…") +
+                    P.stage.substringAfter('\n', "").let { if (it.isNotEmpty()) "\n$it" else "" }
             } else P.stage
             upCancel!!.visibility = View.VISIBLE
             upCancel!!.setOnClickListener {

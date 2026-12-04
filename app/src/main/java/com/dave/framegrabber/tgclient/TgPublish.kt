@@ -310,8 +310,18 @@ object TgPublish {
                     bytesDone = shown; bytesTotal = total
                     val sp = if (speedBps >= 0) " · ↑ ${speedText(speedBps)}" else ""
                     val conf = if (shown - confirmed > 30L * 1048576) "\nTelegram подтвердил: ${mb(confirmed)}" else ""
+                    // each part on its own line: ✓ already in the channel, or how much Telegram has of it
+                    val partsLine = if (videoMsg.size > 1) "\n" + videoMsg.entries.sortedBy { it.value }.joinToString(" · ") { (id, i) ->
+                        val f = videoFileOf[id]
+                        "Часть ${i + 1}: " + when {
+                            id !in waiting -> "✓ в канале"
+                            f != null && f in completedFiles -> "загружена, Telegram обрабатывает"
+                            f != null -> "${mb(uploaded[f] ?: 0)} из ${mb(sizes[f] ?: 0)}"
+                            else -> "…"
+                        }
+                    } else ""
                     step((if (r.sendAt > 0) "Загружаю (пост запланирован)… " else "Загружаю… ") +
-                        "${mb(shown)} из ${mb(total)}$sp$conf", 0.25f + 0.75f * shown / total)
+                        "${mb(shown)} из ${mb(total)}$sp$conf$partsLine", 0.25f + 0.75f * shown / total)
                 }
                 var diag = ""
                 var lastDiag = 0L
