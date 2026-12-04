@@ -294,7 +294,10 @@ object TgPublish {
                         speedBps = perSec.sum() / perSec.size
                         if (delta > 32 * 1024) lastProgress = now   // bytes are going: not stuck
                         lastTx = tx
-                        shown = maxOf(confirmed, minOf(tx - tx0, total - 1))
+                        // the network counter also counts Telegram's own overhead (a few %), so it
+                        // reached «100%» before the video really did: corrected, and never past 99%
+                        // until Telegram itself says the file is all there
+                        shown = maxOf(confirmed, minOf(((tx - tx0) * 0.95).toLong(), total * 99 / 100))
                     }
                     lastTick = now
                     synchronized(samples) {
@@ -306,8 +309,9 @@ object TgPublish {
                     }
                     bytesDone = shown; bytesTotal = total
                     val sp = if (speedBps >= 0) " · ↑ ${speedText(speedBps)}" else ""
+                    val conf = if (shown - confirmed > 30L * 1048576) "\nTelegram подтвердил: ${mb(confirmed)}" else ""
                     step((if (r.sendAt > 0) "Загружаю (пост запланирован)… " else "Загружаю… ") +
-                        "${mb(shown)} из ${mb(total)}$sp", 0.25f + 0.75f * shown / total)
+                        "${mb(shown)} из ${mb(total)}$sp$conf", 0.25f + 0.75f * shown / total)
                 }
                 var diag = ""
                 var lastDiag = 0L
