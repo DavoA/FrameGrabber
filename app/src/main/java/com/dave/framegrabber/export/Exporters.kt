@@ -168,6 +168,10 @@ object Exporters {
             val start = if (absolute) from else ex.sampleTime.coerceAtLeast(0L)
             val buf = ByteBuffer.allocate(maxIn)
             val info = MediaCodec.BufferInfo()
+            // the muxer refuses an audio sample that isn't later than the one before it (it happens
+            // at a cut and in odd files) — such times are nudged forward by 1 µs
+            val lastAudio = HashMap<Int, Long>()
+            val isAudio = map.keys.associateWith { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
             while (true) {
                 val track = ex.sampleTrackIndex
                 if (track < 0) break
@@ -180,9 +184,24 @@ object Exporters {
                 info.size = ex.readSampleData(buf, 0)
                 if (info.size < 0) break
                 info.offset = 0
-                info.presentationTimeUs = (t - start).coerceAtLeast(0L)
+                var pts = (t - start).coerceAtLeast(0L)
+                if (isAudio[track] == true) {
+                    lastAudio[track]?.let { prev -> if (pts <= prev) pts = prev + 1 }
+                    lastAudio[track] = pts
+                }
+                info.presentationTimeUs = pts
                 info.flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                map[track]?.let { muxer.writeSampleData(it, buf, info); samples++; if (first < 0) first = t; last = t }
+                map[track]?.let {
+                    try { muxer.writeSampleData(it, buf, info) }
+                    catch (e: IllegalStateException) {
+                        // usually: the phone's storage is full
+                        val free = runCatching { android.os.StatFs(ctx.getExternalFilesDir(null)?.path ?: ctx.filesDir.path).availableBytes }.getOrDefault(-1L)
+                        throw IllegalStateException(
+                            if (free in 0 until 300L * 1048576) "Не хватило места на телефоне при нарезке видео (свободно ${free / 1048576} МБ). Освободи место («Место на телефоне») и залей заново."
+                            else "Не получилось записать видео без перекодирования на ${(t - start) / 1_000_000} с (ошибка записи: ${e.message}). Попробуй «Разделить» во вкладке «Инструменты» — если и там так же, дело в самом файле.")
+                    }
+                    samples++; if (first < 0) first = t; last = t
+                }
                 if (!progress(((t - start).toFloat() / max(1L, endUs - start)).coerceIn(0f, 1f))) break
                 if (!ex.advance()) break
             }

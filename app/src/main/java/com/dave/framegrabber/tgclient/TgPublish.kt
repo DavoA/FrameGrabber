@@ -158,6 +158,9 @@ object TgPublish {
                 } else if (size in 1..limit) {
                     videos += describe(ctx, r.video, pathOf(ctx, r.video, openFds, tmp, size), File(tmp, "thumb-$stamp-0.jpg"))
                 } else {
+                    // the parts need about as much free space as the video itself
+                    if (size > 0 && tmp.usableSpace < size + 300L * 1024 * 1024)
+                        throw IllegalStateException("Для частей видео нужно ${mb(size)} свободного места, а есть ${mb(tmp.usableSpace)}. Освободи место («Место на телефоне») и залей заново.")
                     step("Считаю, как разделить видео…", 0.12f)
                     val sc = SplitPlan.scan(ctx, r.video, size) { f -> step("Считаю, как разделить видео… ${(f * 100).toInt()}%", 0.12f); !cancelled }
                     val plan = SplitPlan.auto(sc, limit)
