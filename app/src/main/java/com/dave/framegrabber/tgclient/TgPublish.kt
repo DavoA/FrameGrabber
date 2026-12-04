@@ -280,6 +280,7 @@ object TgPublish {
                 val uid = android.os.Process.myUid()
                 val tx0 = android.net.TrafficStats.getUidTxBytes(uid)
                 var lastTx = tx0; var lastTick = System.currentTimeMillis()
+                var lastTxActive = System.currentTimeMillis()
                 val perSec = java.util.ArrayDeque<Long>()
                 fun tick() {
                     val total = sizes.values.sum().coerceAtLeast(1)
@@ -292,7 +293,7 @@ object TgPublish {
                         val delta = (tx - lastTx).coerceAtLeast(0)
                         perSec.addLast(delta * 1000 / dt); while (perSec.size > 3) perSec.removeFirst()
                         speedBps = perSec.sum() / perSec.size
-                        if (delta > 32 * 1024) lastProgress = now   // bytes are going: not stuck
+                        if (delta > 32 * 1024) { lastProgress = now; lastTxActive = now }   // bytes are going: not stuck
                         lastTx = tx
                         // the network counter also counts Telegram's own overhead (a few %), so it
                         // reached «100%» before the video really did: corrected, and never past 99%
@@ -410,12 +411,17 @@ object TgPublish {
                     val nowMs = System.currentTimeMillis()
                     // for an album Telegram takes a fully uploaded part in (minutes for ~2 GB) before
                     // the next one goes on — so ANY waiting part being complete means: it is working
-                    if (pendingVideo.isNotEmpty() && pendingVideo.any { id -> videoFileOf[id]?.let { it in completedFiles } == true }) {
+                    // (only while nothing is being sent: if the next part is uploading, the normal
+                    // progress with «Часть 1: … · Часть 2: …» is shown instead)
+                    if (pendingVideo.isNotEmpty() && nowMs - lastTxActive > 12_000 &&
+                        pendingVideo.any { id -> videoFileOf[id]?.let { it in completedFiles } == true }) {
                         if (processingSince == 0L) processingSince = nowMs
                         lastProgress = nowMs
                         val mins = (nowMs - processingSince) / 60000
+                        val which = pendingVideo.mapNotNull { id -> videoMsg[id]?.let { i -> i to (videoFileOf[id]?.let { it in completedFiles } == true) } }.sortedBy { it.first }
+                        val partsTxt = if (videoMsg.size > 1) "\n" + which.joinToString(" · ") { (i, done) -> "Часть ${i + 1}: " + if (done) "загружена ✓" else "ждёт своей очереди" } else ""
                         step("Видео загружено ✓ — Telegram его обрабатывает" + (if (mins > 0) " ($mins мин)" else "") +
-                            ".\nДля больших частей это бывает несколько минут, ничего делать не нужно.", 0.99f)
+                            ".\nДля больших частей это бывает несколько минут, ничего делать не нужно." + partsTxt, 0.99f)
                         if (nowMs - processingSince > PROCESS_MAX_MS) {
                             dropPost()
                             throw IllegalStateException("Telegram ${PROCESS_MAX_MS / 60000} минут не принимал загруженное видео — пост убран, попробуй ещё раз (лучше со свежей копией)")
