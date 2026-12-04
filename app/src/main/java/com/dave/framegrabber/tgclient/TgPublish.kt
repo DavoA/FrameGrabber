@@ -458,9 +458,10 @@ object TgPublish {
         } finally {
             waitingNet = false
             runCatching { Net.holdOff(false) }
-            // «История»: kept for «Повторить» (not when stopped on purpose)
-            if (error != "Отменено") runCatching {
-                PostHistory.record(ctx, r.historyBatch, r.historyTitle, r.caption, r.photos, r.video?.toString(), r.videoName, error == null, error)
+            // «История»: kept for «Повторить» — cancelled ones too
+            runCatching {
+                PostHistory.record(ctx, r.historyBatch, r.historyTitle, r.caption, r.photos, r.video?.toString(), r.videoName, error == null,
+                    if (error == "Отменено") "отменён" else error)
             }
             openFds.forEach { runCatching { it.close() } }
             tmp.deleteRecursively()

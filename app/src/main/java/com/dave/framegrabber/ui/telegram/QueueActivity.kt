@@ -373,9 +373,10 @@ class QueueActivity : Activity() {
             })
             b.reversed().forEach { e ->   // in the order they went
                 val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, (5 * d).toInt(), 0, (5 * d).toInt()) }
+                val notSent = e.error?.let { it.startsWith("отменён") || it.contains("не отправлялся") } == true
                 row.addView(TextView(this).apply {
-                    text = if (e.ok) "✓" else "✕"; textSize = 15f; gravity = Gravity.CENTER
-                    setTextColor(tc(if (e.ok) R.color.accent else R.color.danger))
+                    text = when { e.ok -> "✓"; notSent -> "⏹"; else -> "✕" }; textSize = 15f; gravity = Gravity.CENTER
+                    setTextColor(tc(when { e.ok -> R.color.accent; notSent -> R.color.textDim; else -> R.color.danger }))
                 }, LinearLayout.LayoutParams((26 * d).toInt(), -2))
                 val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 col.addView(TextView(this).apply { text = e.title; textSize = 14f; setTextColor(tc(R.color.text)); maxLines = 2 })

@@ -140,6 +140,7 @@ object PostQueue {
         val l = items(ctx)
         val it = l.firstOrNull { x -> x.id == id } ?: return
         if (it.state == State.SENDING) return
+        if (it.state == State.WAITING) toHistory(ctx, it, "убран из очереди — не отправлялся")
         l.remove(it); File(dir(ctx), id).deleteRecursively()
         changed(ctx)
     }
@@ -148,7 +149,10 @@ object PostQueue {
     fun stopAll(ctx: Context) {
         val l = items(ctx)
         prefs(ctx).edit().putBoolean("held", false).apply()
-        l.filter { it.state == State.WAITING }.forEach { l.remove(it); File(dir(ctx), it.id).deleteRecursively() }
+        l.filter { it.state == State.WAITING }.forEach {
+            toHistory(ctx, it, "очередь остановлена — не отправлялся")
+            l.remove(it); File(dir(ctx), it.id).deleteRecursively()
+        }
         changed(ctx)
         if (current(ctx) != null && TgPublish.running) TgPublish.cancel()
     }
@@ -163,6 +167,11 @@ object PostQueue {
         failed.forEach { it.state = State.WAITING; it.error = null; it.fresh = true; l += it }
         changed(ctx)
         next(ctx)
+    }
+
+    /** A post that never went (queue stopped / removed) still goes to «История», to be sent later. */
+    private fun toHistory(ctx: Context, it: Item, why: String) = runCatching {
+        PostHistory.record(ctx, it.id.substringBefore('_'), it.title, it.caption, it.photos.map(::File), it.video, it.videoName, false, why)
     }
 
     fun setFresh(ctx: Context, id: String, on: Boolean) {
