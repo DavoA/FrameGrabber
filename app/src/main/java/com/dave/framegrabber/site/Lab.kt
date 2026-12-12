@@ -186,6 +186,8 @@ object Lab {
         val magnet: String?, val torrent: String?, val hasFrames: Boolean, val forum: String,
         /** The release info above the screenshots: «В ролях: …», «Жанр: …» (label "" = a plain line). */
         val info: List<Pair<String, String>> = emptyList(),
+        /** The page's token for the site's ajax.php (related topics etc.). */
+        val formToken: String = "",
     )
 
     fun topic(ctx: Context, id: Long): Topic = parseTopic(id, page(ctx, "viewtopic.php?t=$id"))
@@ -216,7 +218,8 @@ object Lab {
         val forum = Regex("""class="nav"[^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL).find(html)?.groupValues?.get(1)
             ?.let { nav -> A.findAll(nav).map { text(it.groupValues[2]) }.lastOrNull() } ?: ""
         return Topic(id, title, poster, rest, bodyText(body), sizeText, seeds, leech, magnet, torrent,
-            hasFrames = "ascr" in body && "data-t=" in body, forum = forum, info = info(body))
+            hasFrames = "ascr" in body && "data-t=" in body, forum = forum, info = info(body),
+            formToken = Regex("""form_token\s*=\s*'([0-9a-fA-F]+)'""").find(raw)?.groupValues?.get(1) ?: "")
     }
 
     /** Pictures of a post: <var class="postImg" title="thumb">, wrapped in a link to the big one if any. */
@@ -337,6 +340,40 @@ object Lab {
         while (bigLog.size > 60) bigLog.pollFirst()
         bigCache[page] = r
         return r
+    }
+
+    /** A topic in «Похожие раздачи» / «Вместе с этой раздачей скачивают». */
+    class Related(val id: Long, val title: String, val extra: String)
+
+    enum class RelatedKind(val action: String, val title: String) {
+        SIMILAR("get_related_topics", "Похожие раздачи"),
+        ALSO("get_also_download", "Вместе с этой раздачей скачивают"),
+    }
+
+    /** The site loads these blocks only when opened (ajax.php); same here. */
+    fun related(ctx: Context, id: Long, token: String, kind: RelatedKind): List<Related> {
+        val r = page(ctx, "ajax.php", mapOf("action" to kind.action, "topic_id" to id.toString(), "form_token" to token))
+        val json = runCatching { org.json.JSONObject(r) }.getOrNull()
+            ?: throw IllegalStateException("Сайт ответил не так, как ожидалось")
+        json.optString("error_msg").takeIf { it.isNotBlank() }?.let { throw IllegalStateException(text(it)) }
+        return parseRelated(json.optString("html"), id)
+    }
+
+    fun parseRelated(html: String, self: Long): List<Related> {
+        val link = Regex("""<a[^>]+href="[^"]*viewtopic\.php\?t=(\d+)[^"]*"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
+        val all = link.findAll(html).toList()
+        val out = LinkedHashMap<Long, Related>()
+        all.forEachIndexed { i, m ->
+            val tid = m.groupValues[1].toLongOrNull() ?: return@forEachIndexed
+            val title = text(m.groupValues[2]).trim()
+            if (tid == self || title.length < 4 || out.containsKey(tid)) return@forEachIndexed
+            // what stands after the link up to the next one: size, seeds…
+            val tail = html.substring(m.range.last + 1, all.getOrNull(i + 1)?.range?.first ?: minOf(html.length, m.range.last + 600))
+            val t = text(tail)
+            val size = Regex("""\d+(?:[.,]\d+)?\s*[KMGT]B""").find(t)?.value ?: ""
+            out[tid] = Related(tid, title, size)
+        }
+        return out.values.toList()
     }
 
     /** The «autoscreens» frames of a torrent (shown to logged-in users). */

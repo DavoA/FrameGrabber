@@ -360,6 +360,71 @@ class TorrentActivity : Activity() {
                 setPadding((12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt(), (10 * d).toInt())
             })
         }
+        // like on the site: two blocks at the end, loaded when opened
+        body.addView(View(this), LinearLayout.LayoutParams(1, (12 * d).toInt()))
+        Lab.RelatedKind.values().forEach { k -> body.addView(relatedBlock(t, k)) }
+    }
+
+    // ================================================================ «Похожие раздачи» / «Вместе с этой раздачей скачивают»
+
+    private fun relatedBlock(t: Lab.Topic, kind: Lab.RelatedKind): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_row)
+            setPadding((12 * d).toInt(), (4 * d).toInt(), (12 * d).toInt(), (4 * d).toInt())
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * d).toInt() }
+        }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        var loaded = false
+        val head = TextView(this).apply {
+            text = "⊞  " + kind.title; textSize = 15f; setTextColor(tc(R.color.text)); typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, (10 * d).toInt(), 0, (10 * d).toInt())
+        }
+        head.setOnClickListener {
+            val open = list.visibility != View.VISIBLE
+            list.visibility = if (open) View.VISIBLE else View.GONE
+            head.text = (if (open) "⊟  " else "⊞  ") + kind.title
+            if (open && !loaded) {
+                loaded = true
+                list.removeAllViews()
+                list.addView(TextView(this).apply { text = "загрузка…"; textSize = 13f; setTextColor(tc(R.color.textDim)); setPadding(0, 0, 0, (10 * d).toInt()) })
+                io.execute {
+                    val r = runCatching { Lab.related(applicationContext, t.id, t.formToken, kind) }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        list.removeAllViews()
+                        r.onSuccess { items ->
+                            if (items.isEmpty()) list.addView(TextView(this).apply {
+                                text = "Ничего нет"; textSize = 13f; setTextColor(tc(R.color.textDim)); setPadding(0, 0, 0, (10 * d).toInt())
+                            })
+                            items.forEach { list.addView(relatedRow(it)) }
+                        }.onFailure { e ->
+                            loaded = false   // tap the header again to retry
+                            list.addView(TextView(this).apply {
+                                text = (if (e is Lab.NeedLogin) "Нужно войти на сайте" else "Не загрузилось: ${e.message}") + " — сверни и открой ещё раз"
+                                textSize = 13f; setTextColor(tc(R.color.danger)); setPadding(0, 0, 0, (10 * d).toInt())
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        box.addView(head)
+        box.addView(list)
+        return box
+    }
+
+    private fun relatedRow(r: Lab.Related): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, (8 * d).toInt(), 0, (8 * d).toInt())
+        addView(TextView(this@TorrentActivity).apply {
+            text = r.title; textSize = 14f; setTextColor(tc(R.color.accent)); setLineSpacing(0f, 1.1f)
+        })
+        if (r.extra.isNotBlank()) addView(TextView(this@TorrentActivity).apply {
+            text = r.extra; textSize = 12f; setTextColor(tc(R.color.textDim))
+        })
+        isClickable = true
+        setOnClickListener { startActivity(TorrentActivity.intent(this@TorrentActivity, r.id, r.title)) }
     }
 
     // ================================================================ downloading (Настройки → Торренты)
