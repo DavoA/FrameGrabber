@@ -416,18 +416,51 @@ class TorrentActivity : Activity() {
         return box
     }
 
-    private fun relatedRow(r: Lab.Related): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(0, (8 * d).toInt(), 0, (8 * d).toInt())
-        addView(TextView(this@TorrentActivity).apply {
-            text = r.title; textSize = 14f; setTextColor(tc(R.color.accent)); setLineSpacing(0f, 1.1f)
+    /** Like a row of the tracker list: poster, title, section, size · ↑seeds · ↓leechers (from the topic's page). */
+    private fun relatedRow(r: Lab.Related): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding((8 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (8 * d).toInt() }
+        }
+        val poster = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            setBackgroundResource(R.drawable.bg_thumb); clipToOutline = true
+        }
+        root.addView(poster, LinearLayout.LayoutParams((66 * d).toInt(), (88 * d).toInt()))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding((10 * d).toInt(), 0, 0, 0) }
+        col.addView(TextView(this).apply {
+            text = r.title; textSize = 14f; setTextColor(tc(R.color.text)); maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        if (r.extra.isNotBlank()) addView(TextView(this@TorrentActivity).apply {
-            text = r.extra; textSize = 12f; setTextColor(tc(R.color.textDim))
-        })
-        isClickable = true
-        setOnClickListener { startActivity(TorrentActivity.intent(this@TorrentActivity, r.id, r.title)) }
+        val forum = TextView(this).apply { textSize = 11f; setTextColor(tc(R.color.textDim)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE; setPadding(0, (3 * d).toInt(), 0, 0) }
+        val info = TextView(this).apply { textSize = 12f; setTextColor(tc(R.color.textDim)); maxLines = 1; setPadding(0, (5 * d).toInt(), 0, 0); text = r.extra }
+        col.addView(forum); col.addView(info)
+        root.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        root.isClickable = true
+        root.setOnClickListener { startActivity(TorrentActivity.intent(this, r.id, r.title)) }
+        // the rest from the topic's own page (once per topic)
+        fun fill(t: Lab.Topic) {
+            if (t.forum.isNotBlank()) { forum.text = t.forum; forum.visibility = View.VISIBLE }
+            val sp = android.text.SpannableStringBuilder()
+            if (t.sizeText.isNotBlank()) sp.append("💾 ").append(t.sizeText).append("   ")
+            if (t.seeds >= 0) { val a = "↑ ${t.seeds}"; sp.append(a); sp.setSpan(android.text.style.ForegroundColorSpan(0xFF5CD98A.toInt()), sp.length - a.length, sp.length, 0); sp.append("  ") }
+            if (t.leech >= 0) { val a = "↓ ${t.leech}"; sp.append(a); sp.setSpan(android.text.style.ForegroundColorSpan(0xFFFF7A7A.toInt()), sp.length - a.length, sp.length, 0) }
+            if (sp.isNotEmpty()) info.text = sp
+            t.poster?.thumb?.let { u ->
+                Lab.cached(u, 300)?.let { poster.setImageBitmap(it); return }
+                io.execute { val b = Lab.image(applicationContext, u, 300); runOnUiThread { if (!isDestroyed && b != null) poster.setImageBitmap(b) } }
+            }
+        }
+        relatedTopics[r.id]?.let { fill(it) } ?: io.execute {
+            val t = runCatching { Lab.topic(applicationContext, r.id) }.getOrNull() ?: return@execute
+            relatedTopics[r.id] = t
+            runOnUiThread { if (!isDestroyed) fill(t) }
+        }
+        return root
     }
+
+    private val relatedTopics = java.util.concurrent.ConcurrentHashMap<Long, Lab.Topic>()
 
     // ================================================================ downloading (Настройки → Торренты)
 
