@@ -353,14 +353,20 @@ object Lab {
     /** The site loads these blocks only when opened (ajax.php); same here. */
     fun related(ctx: Context, id: Long, token: String, kind: RelatedKind): List<Related> {
         val r = page(ctx, "ajax.php", mapOf("action" to kind.action, "topic_id" to id.toString(), "form_token" to token))
+        relatedLog[kind.action] = "token=${if (token.isEmpty()) "НЕТ" else "есть"}\n" + r.take(20000)
         val json = runCatching { org.json.JSONObject(r) }.getOrNull()
             ?: throw IllegalStateException("Сайт ответил не так, как ожидалось")
         json.optString("error_msg").takeIf { it.isNotBlank() }?.let { throw IllegalStateException(text(it)) }
         return parseRelated(json.optString("html"), id)
     }
 
+    /** The site's last answers for these blocks, for the report. */
+    val relatedLog = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     fun parseRelated(html: String, self: Long): List<Related> {
-        val link = Regex("""<a[^>]+href="[^"]*viewtopic\.php\?t=(\d+)[^"]*"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
+        // any quotes, any place of t= in the address (viewtopic.php?t=…, ?p=…&t=…, ./viewtopic.php?t=…)
+        val link = Regex("""<a\b[^>]*?href=["']?[^"'>\s]*viewtopic\.php\?(?:[^"'>\s]*?&(?:amp;)?)?t=(\d+)[^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         val all = link.findAll(html).toList()
         val out = LinkedHashMap<Long, Related>()
         all.forEachIndexed { i, m ->

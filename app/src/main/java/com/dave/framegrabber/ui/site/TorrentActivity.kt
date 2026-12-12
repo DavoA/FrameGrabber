@@ -162,6 +162,7 @@ class TorrentActivity : Activity() {
                 }
             }
             sb.append("\n=== журнал:\n").append(Lab.bigLog.joinToString("\n"))
+            Lab.relatedLog.forEach { (k, v) -> sb.append("\n\n=== ответ сайта ($k):\n").append(v) }
             sb.append("\n\n=== страница раздачи:\n").append(pageHtml)
             val r = runCatching {
                 com.dave.framegrabber.data.Output.write(this, "pornolab-report-$id.txt", "text/plain", com.dave.framegrabber.data.Output.Kind.DOWNLOAD) { o ->
@@ -395,7 +396,8 @@ class TorrentActivity : Activity() {
                         list.removeAllViews()
                         r.onSuccess { items ->
                             if (items.isEmpty()) list.addView(TextView(this).apply {
-                                text = "Ничего нет"; textSize = 13f; setTextColor(tc(R.color.textDim)); setPadding(0, 0, 0, (10 * d).toInt())
+                                text = "Ничего не нашёл. Если на сайте тут есть раздачи — пришли «Отчёт для исправлений» (⋮ вверху), в нём теперь и ответ сайта."
+                                textSize = 13f; setTextColor(tc(R.color.textDim)); setPadding(0, 0, 0, (10 * d).toInt())
                             })
                             items.forEach { list.addView(relatedRow(it)) }
                         }.onFailure { e ->
